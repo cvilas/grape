@@ -7,7 +7,8 @@
   [3D gaussian splatting](https://github.com/graphdeco-inria/gaussian-splatting)
   implementation. Only the view-independent (DC) colour is used for gaussians.
 
-Use `scripts/spz_to_splat.py` to convert Niantic `.spz` files.
+Use `scripts/spz_to_splat.py` to convert Niantic `.spz` files, and `scripts/ply_to_point_cloud.py`
+to convert big-endian PLY point clouds.
 
 Layouts are described here. All multi-byte values are little-endian.
 
@@ -39,6 +40,9 @@ and clamped. Other properties, such as normals and `alpha`, are ignored.
 Points are represented as zero-scale splats with maximum peak opacity. They have a soft,
 fixed-screen-size footprint, are blended with the same shader as gaussians, and are not rendered
 as fully opaque hard points.
+
+Positions are read in double precision and stored relative to their mean (the scene origin,
+returned by the reader), so georeferenced clouds with large coordinates keep float precision.
 
 The same PLY reader also supports 3D gaussian splatting output.
 

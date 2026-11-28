@@ -18,6 +18,13 @@ namespace grape::splat {
 /// Size of one record in a `.splat` file (bytes)
 inline constexpr auto SPLAT_RECORD_SIZE = 32U;
 
+/// Splats with positions relative to an origin. The world position of a splat is
+/// `origin + position`, so large coordinates (e.g. georeferenced) keep float precision.
+struct Scene {
+  Vec3d origin;               //!< World position of the frame that splat positions are relative to
+  std::vector<Splat> splats;  //!< Splats, positions relative to origin
+};
+
 /// Decode the contents of a `.splat` file. See docs/file_formats.md
 /// @param data File contents
 /// @return Decoded splats, or a description of the error
@@ -34,16 +41,16 @@ inline constexpr auto SPLAT_RECORD_SIZE = 32U;
 /// @note Point clouds require x/y/z. RGB must be entirely present or absent; incomplete RGB or
 /// gaussian-specific attributes are rejected. Points are represented as zero-scale splats with
 /// maximum peak opacity.
+/// @note The origin is the mean of finite positions, computed in double precision
 /// @param data File contents
-/// @return Decoded splats, or a description of the error
-[[nodiscard]] auto decodePly(std::span<const std::byte> data)
-    -> std::expected<std::vector<Splat>, std::string>;
+/// @return Decoded scene, or a description of the error
+[[nodiscard]] auto decodePly(std::span<const std::byte> data) -> std::expected<Scene, std::string>;
 
 /// Load splats from file. Format is selected by file extension (`.splat` or `.ply`)
+/// @note The origin is zero for `.splat` files. See decodePly() for `.ply`
 /// @param path Path to file
-/// @return Loaded splats, or a description of the error
-[[nodiscard]] auto load(const std::filesystem::path& path)
-    -> std::expected<std::vector<Splat>, std::string>;
+/// @return Loaded scene, or a description of the error
+[[nodiscard]] auto load(const std::filesystem::path& path) -> std::expected<Scene, std::string>;
 
 /// Save splats to file in `.splat` format
 /// @param path Path to file

@@ -26,6 +26,7 @@ using grape::splat::normalize;
 using grape::splat::Quat;
 using grape::splat::Splat;
 using grape::splat::Vec3;
+using grape::splat::Vec3d;
 
 static_assert(std::endian::native == std::endian::little,
               "File decoders assume a little-endian host");
@@ -152,26 +153,26 @@ constexpr auto sizeOf(PlyType type) -> std::size_t {
 }
 
 //-------------------------------------------------------------------------------------------------
-auto readPlyScalar(std::span<const std::byte> data, std::size_t offset, PlyType type) -> float {
+auto readPlyScalar(std::span<const std::byte> data, std::size_t offset, PlyType type) -> double {
   switch (type) {
     case PlyType::Int8:
-      return static_cast<float>(readAs<std::int8_t>(data, offset));
+      return readAs<std::int8_t>(data, offset);
     case PlyType::UInt8:
-      return static_cast<float>(readAs<std::uint8_t>(data, offset));
+      return readAs<std::uint8_t>(data, offset);
     case PlyType::Int16:
-      return static_cast<float>(readAs<std::int16_t>(data, offset));
+      return readAs<std::int16_t>(data, offset);
     case PlyType::UInt16:
-      return static_cast<float>(readAs<std::uint16_t>(data, offset));
+      return readAs<std::uint16_t>(data, offset);
     case PlyType::Int32:
-      return static_cast<float>(readAs<std::int32_t>(data, offset));
+      return readAs<std::int32_t>(data, offset);
     case PlyType::UInt32:
-      return static_cast<float>(readAs<std::uint32_t>(data, offset));
+      return readAs<std::uint32_t>(data, offset);
     case PlyType::Float32:
-      return readAs<float>(data, offset);
+      return static_cast<double>(readAs<float>(data, offset));
     case PlyType::Float64:
-      return static_cast<float>(readAs<double>(data, offset));
+      return readAs<double>(data, offset);
   }
-  return 0.F;
+  return 0.;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -403,7 +404,7 @@ auto encodeSplat(std::span<const Splat> splats) -> std::vector<std::byte> {
 }
 
 //-------------------------------------------------------------------------------------------------
-auto decodePly(std::span<const std::byte> data) -> std::expected<std::vector<Splat>, std::string> {
+auto decodePly(std::span<const std::byte> data) -> std::expected<Scene, std::string> {
   const auto header = parsePlyHeader(data);
   if (not header) {
     return std::unexpected(header.error());
@@ -461,23 +462,40 @@ auto decodePly(std::span<const std::byte> data) -> std::expected<std::vector<Spl
   }
 
   const auto read_color_channel = [&data](std::size_t record, const PlyProperty* prop) {
-    const auto value = readPlyScalar(data, record + prop->offset, prop->type);
+    const auto value = static_cast<float>(readPlyScalar(data, record + prop->offset, prop->type));
     return toUnorm8((prop->type == PlyType::Float32 or prop->type == PlyType::Float64) and
                             value >= 0.F and value <= 1.F ?
                         value :
                         value / COLOR_MAX);
   };
 
+  const auto read_position = [&data, &position_props](std::size_t record) {
+    const auto read = [&](std::size_t axis) {
+      const auto* const prop = position_props.at(axis);
+      return readPlyScalar(data, record + prop->offset, prop->type);
+    };
+    return Vec3d{ read(0), read(1), read(2) };
+  };
+
+  // Origin is the mean of finite positions, so positions relative to it are small enough for float
+  auto sum = Vec3d{};
+  auto num_finite = 0UZ;
+  for (auto idx = 0UZ; idx < vertex->count; ++idx) {
+    const auto pos = read_position(offset + (idx * vertex->stride));
+    if (std::isfinite(pos(0)) and std::isfinite(pos(1)) and std::isfinite(pos(2))) {
+      sum = sum + pos;
+      ++num_finite;
+    }
+  }
+  const auto origin = (num_finite == 0) ? Vec3d{} : sum / static_cast<double>(num_finite);
+
   auto splats = std::vector<Splat>{};
   splats.reserve(vertex->count);
   auto values = std::array<float, GAUSSIAN_ATTRIBUTES.size()>{};
   for (auto idx = 0UZ; idx < vertex->count; ++idx) {
     const auto record = offset + (idx * vertex->stride);
-    const auto position = Vec3{
-      readPlyScalar(data, record + position_props.at(0)->offset, position_props.at(0)->type),
-      readPlyScalar(data, record + position_props.at(1)->offset, position_props.at(1)->type),
-      readPlyScalar(data, record + position_props.at(2)->offset, position_props.at(2)->type),
-    };
+    const auto relative = read_position(record) - origin;
+    const auto position = Vec3{ relative(0), relative(1), relative(2) };
 
     if (not is_gaussian) {
       const auto color = (not color_props->has_value()) ?
@@ -498,7 +516,7 @@ auto decodePly(std::span<const std::byte> data) -> std::expected<std::vector<Spl
 
     for (auto i = 0UZ; i < gaussian_props->value().size(); ++i) {
       const auto* const prop = gaussian_props->value().at(i);
-      values.at(i) = readPlyScalar(data, record + prop->offset, prop->type);
+      values.at(i) = static_cast<float>(readPlyScalar(data, record + prop->offset, prop->type));
     }
     // Training optimises unconstrained numbers. The PLY stores those raw values, and each one is
     // mapped into its valid range here, exactly as the training code does when rendering:
@@ -522,11 +540,11 @@ auto decodePly(std::span<const std::byte> data) -> std::expected<std::vector<Spl
     });
     // NOLINTEND(cppcoreguidelines-avoid-magic-numbers,cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
   }
-  return splats;
+  return Scene{ .origin = origin, .splats = std::move(splats) };
 }
 
 //-------------------------------------------------------------------------------------------------
-auto load(const std::filesystem::path& path) -> std::expected<std::vector<Splat>, std::string> {
+auto load(const std::filesystem::path& path) -> std::expected<Scene, std::string> {
   auto ext = path.extension().string();
   std::ranges::transform(ext, ext.begin(), [](char ch) {
     return static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
@@ -546,7 +564,12 @@ auto load(const std::filesystem::path& path) -> std::expected<std::vector<Splat>
   if (not file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(size))) {
     return std::unexpected(std::format("Unable to read '{}'", path.string()));
   }
-  return (ext == ".splat") ? decodeSplat(data) : decodePly(data);
+  if (ext == ".ply") {
+    return decodePly(data);
+  }
+  return decodeSplat(data).transform([](std::vector<Splat>&& splats) {
+    return Scene{ .origin = {}, .splats = std::move(splats) };
+  });
 }
 
 //-------------------------------------------------------------------------------------------------
