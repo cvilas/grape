@@ -13,7 +13,10 @@ Each gaussian (`grape::splat::Splat`) has a position, per-axis standard deviatio
 orientation (unit quaternion) and an 8-bit RGBA colour, where alpha is the peak opacity. This is
 the information content of the `.splat` format ([file_formats.md](./file_formats.md)). The 3D
 covariance is `Σ = R·S·Sᵀ·Rᵀ` (Kerbl et al., 2023), computed once on the CPU at load time and
-uploaded with the position and colour into a GPU storage buffer (48 bytes per gaussian).
+uploaded with the position and colour into a GPU storage buffer (48 bytes per gaussian). The
+upload goes through a fixed size staging buffer in chunks, so load time memory does not grow with
+a second copy of the scene. Afterwards the CPU keeps only what sorting, picking and view all
+need: positions, the largest scale of each gaussian, and the scene bounds (16 bytes per gaussian).
 
 Each PLY point is represented by a `Splat` with zero scale, identity rotation and maximum peak
 opacity. It follows the same sorting and rendering pipeline as gaussians. The screen-space
@@ -21,6 +24,10 @@ low-pass term gives it a fixed-size, soft footprint, rather than a world-space r
 alpha is capped at 0.99 and falls off towards its edges.
 
 ## Rendering pipeline
+
+Frames are drawn on demand: only when the camera moves, a new sort order arrives, or the
+window changes. An idle view uses no GPU time; the event loop sleeps until the next event, and the
+sorter wakes it with an event when a new order is ready.
 
 Per frame:
 

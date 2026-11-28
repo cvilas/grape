@@ -12,7 +12,7 @@
 namespace grape::splat {
 
 //-------------------------------------------------------------------------------------------------
-auto sortBackToFront(std::span<const Splat> splats, const Mat4& view)
+auto sortBackToFront(std::span<const Vec3> positions, const Mat4& view)
     -> std::vector<std::uint32_t> {
   static constexpr auto NUM_BUCKETS = std::size_t{ 1 } << 16U;
 
@@ -23,11 +23,11 @@ auto sortBackToFront(std::span<const Splat> splats, const Mat4& view)
   // view transform is needed: depth = -(row·p + offset), since the camera looks along -Z.
   const auto row = Vec3{ view.at(2, 0), view.at(2, 1), view.at(2, 2) };
   const auto offset = view.at(2, 3);
-  auto depths = std::vector<float>(splats.size());
+  auto depths = std::vector<float>(positions.size());
   auto min_depth = std::numeric_limits<float>::max();
   auto max_depth = 0.F;
-  for (auto i = 0UZ; i < splats.size(); ++i) {
-    const auto depth = -(dot(row, splats[i].position) + offset);
+  for (auto i = 0UZ; i < positions.size(); ++i) {
+    const auto depth = -(dot(row, positions[i]) + offset);
     depths[i] = depth;
     if (depth > 0.F) {
       min_depth = std::min(min_depth, depth);

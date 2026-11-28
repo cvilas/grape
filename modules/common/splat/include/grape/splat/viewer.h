@@ -47,11 +47,12 @@ public:
   /// Replace the scene being viewed, and reset the camera to view all of it
   void setScene(std::vector<Splat> splats);
 
-  /// Process pending user input events
+  /// Process pending user input events. When there is nothing new to draw, waits for an event.
   /// @return False when the window has been closed.
   [[nodiscard]] auto processEvents() -> bool;
 
-  /// Render one frame. Blocks to synchronise with display refresh.
+  /// Render a frame if anything changed since the last one. Blocks to synchronise with display
+  /// refresh when it does.
   void render();
 
   ~Viewer();

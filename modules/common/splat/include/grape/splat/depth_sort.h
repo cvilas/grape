@@ -9,7 +9,6 @@
 #include <vector>
 
 #include "grape/splat/math.h"
-#include "grape/splat/splat.h"
 
 namespace grape::splat {
 
@@ -24,10 +23,10 @@ namespace grape::splat {
 /// How: The depth range is divided into 65536 buckets and splats are distributed into them with a
 /// counting sort. This is O(N), much faster than a comparison sort for millions of splats, and the
 /// rounding error (range/65536) is too small to matter. Splats behind the camera are dropped.
-/// @param splats The scene
+/// @param positions Splat centres
 /// @param view World-to-camera transform (camera looks along its -Z axis)
-/// @return Indices into `splats`, farthest first
-[[nodiscard]] auto sortBackToFront(std::span<const Splat> splats, const Mat4& view)
+/// @return Indices into `positions`, farthest first
+[[nodiscard]] auto sortBackToFront(std::span<const Vec3> positions, const Mat4& view)
     -> std::vector<std::uint32_t>;
 
 }  // namespace grape::splat
