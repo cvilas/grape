@@ -7,7 +7,8 @@
 // How a frame is drawn (see docs/gaussian_splatting.md for the theory):
 //
 //   1. At load time, each splat's 3D covariance is computed once on the CPU (toGpuSplat) and the
-//      whole scene is uploaded to a GPU storage buffer. It never changes after that.
+//      whole scene is uploaded to a GPU storage buffer in chunks. It never changes after that.
+//      Only positions (for sorting and picking) and pick sizes are kept on the CPU.
 //   2. Whenever the camera moves, a worker thread sorts the splats far-to-near (AsyncSorter). The
 //      resulting list of indices is uploaded to a second storage buffer.
 //   3. One instanced draw call renders a 4-vertex quad per splat, in sorted order. The vertex
@@ -17,7 +18,8 @@
 //   4. The GPU's fixed-function blender composites the quads with the 'over' operator. Because
 //      they arrive far-to-near, each one correctly covers what is behind it.
 //
-// There is no depth buffer and no mesh. Everything else in this file is window and input handling.
+// There is no depth buffer and no mesh. Frames are drawn only when something changes. Everything
+// else in this file is window and input handling.
 
 #include "grape/splat/viewer.h"
 
@@ -25,6 +27,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <limits>
 #include <memory>
@@ -175,6 +178,8 @@ struct Viewer::Impl {
   void onKey(const SDL_KeyboardEvent& event);
   void render();
   void updateSpin(double dt);
+  [[nodiscard]] auto isSpinning() const -> bool;
+  [[nodiscard]] auto isIdle() const -> bool;
   void viewAll();
   [[nodiscard]] auto pick(float px, float py) const -> std::optional<Vec3>;
   [[nodiscard]] auto windowSize() const -> std::pair<float, float>;
@@ -188,6 +193,8 @@ struct Viewer::Impl {
   static constexpr auto SEEK_APPROACH = 0.5F;
   static constexpr auto PICK_RADIUS_PX = 5.F;
   static constexpr auto PICK_MIN_ALPHA = std::uint8_t{ 32 };
+  static constexpr auto UNPICKABLE = -1.F;
+  static constexpr auto UPLOAD_CHUNK_SPLATS = std::size_t{ 1 } << 20U;
 
   Config config;
   gpu::SdlVideo sdl_video;
@@ -200,8 +207,12 @@ struct Viewer::Impl {
   gpu::TransferBuffer order_transfer;  // Staging area for order_buffer uploads
   std::uint32_t draw_count{ 0 };       // Number of splats in order_buffer
 
-  std::shared_ptr<const std::vector<Splat>> scene;
+  std::shared_ptr<const std::vector<Vec3>> positions;  // Splat centres, for sorting and picking
+  std::vector<float> pick_extents;  // Largest scale of each splat, or UNPICKABLE if too transparent
+  Sphere bounds;                    // Of the main subject, for view all
   std::unique_ptr<AsyncSorter> sorter;
+  std::uint32_t sort_result_event{ 0 };  // SDL event pushed when a sort completes
+  bool dirty{ true };                    // Something changed since the last frame was drawn
   std::optional<Mat4> requested_view;
 
   ExaminerCamera camera;
@@ -252,6 +263,10 @@ Viewer::Impl::Impl(const Config& cfg) : config(cfg), camera(cfg.fov_y), home(cfg
   }
   claim = std::make_unique<gpu::WindowClaim>(device.get(), window.get());
   pipeline = createPipeline(device.get(), window.get());
+  sort_result_event = SDL_RegisterEvents(1);
+  if (sort_result_event == 0) {
+    panic(std::format("SDL_RegisterEvents: {}", SDL_GetError()));
+  }
   setScene({});
 }
 
@@ -263,33 +278,50 @@ void Viewer::Impl::setScene(std::vector<Splat> splats) {
   splat_buffer.reset();
   order_buffer.reset();
   order_transfer.reset();
-  scene = std::make_shared<const std::vector<Splat>>(std::move(splats));
+  dirty = true;
+
+  bounds = computeBounds(splats);
+  auto centres = std::vector<Vec3>(splats.size());
+  std::ranges::transform(splats, centres.begin(), &Splat::position);
+  positions = std::make_shared<const std::vector<Vec3>>(std::move(centres));
+  pick_extents = std::vector<float>(splats.size());
+  std::ranges::transform(splats, pick_extents.begin(), [](const Splat& splat) {
+    return (splat.color.a < PICK_MIN_ALPHA) ?
+               UNPICKABLE :
+               std::max({ splat.scale(0), splat.scale(1), splat.scale(2) });
+  });
   viewAll();
   home = camera;
-  if (scene->empty()) {
+  if (splats.empty()) {
     return;
   }
 
-  auto gpu_splats = std::vector<GpuSplat>(scene->size());
-  std::ranges::transform(*scene, gpu_splats.begin(), toGpuSplat);
-  const auto splat_bytes = std::as_bytes(std::span{ gpu_splats });
-  const auto order_size = scene->size() * sizeof(std::uint32_t);
-  splat_buffer = gpu::createStorageBuffer(device.get(), splat_bytes.size());
+  // Convert straight into a small staging buffer, so that no full size copy exists on the CPU
+  const auto splat_bytes = splats.size() * sizeof(GpuSplat);
+  splat_buffer = gpu::createStorageBuffer(device.get(), splat_bytes);
+  gpu::uploadInChunks(
+      device.get(), splat_buffer.get(), splat_bytes, UPLOAD_CHUNK_SPLATS * sizeof(GpuSplat),
+      [&splats](std::span<std::byte> chunk, std::size_t offset) {
+        const auto first = offset / sizeof(GpuSplat);
+        for (auto i = 0UZ; i < chunk.size() / sizeof(GpuSplat); ++i) {
+          const auto gpu_splat = toGpuSplat(splats.at(first + i));
+          std::memcpy(chunk.subspan(i * sizeof(GpuSplat)).data(), &gpu_splat, sizeof(GpuSplat));
+        }
+      });
+
+  const auto order_size = splats.size() * sizeof(std::uint32_t);
   order_buffer = gpu::createStorageBuffer(device.get(), order_size);
   order_transfer = gpu::createTransferBuffer(device.get(), order_size);
-
-  auto* cmd = gpu::acquireCommandBuffer(device.get());
-  // Transfer buffer is only needed until the upload completes. SDL defers its release until then.
-  const auto splat_transfer = gpu::createTransferBuffer(device.get(), splat_bytes.size());
-  gpu::upload(device.get(), cmd, splat_transfer.get(), splat_buffer.get(), splat_bytes);
-  gpu::submit(cmd);
-  sorter = std::make_unique<AsyncSorter>(scene);
+  sorter = std::make_unique<AsyncSorter>(positions, [type = sort_result_event] {
+    auto event = SDL_Event{};
+    event.type = type;
+    std::ignore = SDL_PushEvent(&event);
+  });
 }
 
 //-------------------------------------------------------------------------------------------------
 void Viewer::Impl::viewAll() {
   spin_rate = 0.F;
-  const auto bounds = computeBounds(*scene);
   camera.viewAll(bounds.center, (bounds.radius > 0.F) ? bounds.radius : 1.F, config.up);
 }
 
@@ -326,21 +358,22 @@ auto Viewer::Impl::pick(float px, float py) const -> std::optional<Vec3> {
 
   auto best = std::optional<Vec3>{};
   auto best_depth = std::numeric_limits<float>::max();
-  for (const auto& splat : *scene) {
-    if (splat.color.a < PICK_MIN_ALPHA) {
+  for (auto i = 0UZ; i < positions->size(); ++i) {
+    const auto extent = pick_extents.at(i);
+    if (extent < 0.F) {
       continue;
     }
-    const auto pt = transformPoint(view, splat.position);
+    const auto& position = positions->at(i);
+    const auto pt = transformPoint(view, position);
     const auto depth = -pt(2);
     if (depth <= 0.F or depth >= best_depth) {
       continue;
     }
     const auto dx = (focal * pt(0) / depth) - target_x;
     const auto dy = (focal * pt(1) / depth) - target_y;
-    const auto max_scale = std::max({ splat.scale(0), splat.scale(1), splat.scale(2) });
-    const auto radius = std::max(PICK_RADIUS_PX, focal * max_scale / depth);
+    const auto radius = std::max(PICK_RADIUS_PX, focal * extent / depth);
     if ((dx * dx) + (dy * dy) <= radius * radius) {
-      best = splat.position;
+      best = position;
       best_depth = depth;
     }
   }
@@ -349,6 +382,13 @@ auto Viewer::Impl::pick(float px, float py) const -> std::optional<Vec3> {
 
 //-------------------------------------------------------------------------------------------------
 void Viewer::Impl::handleEvent(const SDL_Event& event) {
+  if (event.type == sort_result_event or
+      (event.type >= SDL_EVENT_WINDOW_FIRST and event.type <= SDL_EVENT_WINDOW_LAST)) {
+    dirty = true;
+    return;
+  }
+  // Pointer motion without a drag changes nothing on screen. Other input may.
+  dirty = dirty or (event.type != SDL_EVENT_MOUSE_MOTION) or (drag != DragMode::None);
   switch (event.type) {
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -460,8 +500,7 @@ void Viewer::Impl::onKey(const SDL_KeyboardEvent& event) {
 
 //-------------------------------------------------------------------------------------------------
 void Viewer::Impl::updateSpin(double dt) {
-  // Not spinning while the user is still dragging
-  if (spin_rate < MIN_SPIN_RATE or drag != DragMode::None) {
+  if (not isSpinning()) {
     return;
   }
   camera.spin(grape::linalg::Quaternionf::fromAxisAngle(normalize(spin_axis),
@@ -469,10 +508,23 @@ void Viewer::Impl::updateSpin(double dt) {
 }
 
 //-------------------------------------------------------------------------------------------------
+auto Viewer::Impl::isSpinning() const -> bool {
+  // Not spinning while the user is still dragging
+  return spin_rate >= MIN_SPIN_RATE and drag == DragMode::None;
+}
+
+//-------------------------------------------------------------------------------------------------
+auto Viewer::Impl::isIdle() const -> bool {
+  // A pending sort result arrives as an event, so it need not be polled for
+  return not dirty and not isSpinning();
+}
+
+//-------------------------------------------------------------------------------------------------
 void Viewer::Impl::render() {
   const auto now = std::chrono::steady_clock::now();
   updateSpin(std::chrono::duration<double>(now - last_frame_time).count());
   last_frame_time = now;
+  dirty = dirty or isSpinning();
 
   // Step 2 (see top of file): Ask for a re-sort when the view changes, and collect the result
   // when it is ready. Until then, keep drawing with the previous order. It is slightly stale
@@ -483,6 +535,10 @@ void Viewer::Impl::render() {
     requested_view = view;
   }
   auto new_order = (sorter != nullptr) ? sorter->take() : std::nullopt;
+  if (not dirty and not new_order) {
+    return;
+  }
+  dirty = false;
 
   auto* cmd = gpu::acquireCommandBuffer(device.get());
 
@@ -552,6 +608,9 @@ void Viewer::setScene(std::vector<Splat> splats) {
 //-------------------------------------------------------------------------------------------------
 auto Viewer::processEvents() -> bool {
   auto event = SDL_Event{};
+  if (impl_->isIdle() and SDL_WaitEvent(&event)) {
+    impl_->handleEvent(event);
+  }
   while (SDL_PollEvent(&event)) {
     impl_->handleEvent(event);
   }

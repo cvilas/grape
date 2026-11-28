@@ -6,6 +6,7 @@
 
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -14,7 +15,6 @@
 #include <vector>
 
 #include "grape/splat/math.h"
-#include "grape/splat/splat.h"
 
 namespace grape::splat {
 
@@ -27,7 +27,11 @@ namespace grape::splat {
 /// while a sort is in progress replace each other: only the latest view matters.
 class AsyncSorter {
 public:
-  explicit AsyncSorter(std::shared_ptr<const std::vector<Splat>> scene);
+  using ResultCallback = std::function<void()>;
+
+  /// @param positions Splat centres
+  /// @param on_result Called on the worker thread whenever a new result is ready to take()
+  AsyncSorter(std::shared_ptr<const std::vector<Vec3>> positions, ResultCallback&& on_result);
 
   /// Request sorting for the given view. Supersedes any pending request.
   /// @param view World-to-camera transform
@@ -53,7 +57,8 @@ private:
     std::optional<std::vector<std::uint32_t>> result;
   };
 
-  std::shared_ptr<const std::vector<Splat>> scene_;
+  std::shared_ptr<const std::vector<Vec3>> positions_;
+  ResultCallback on_result_;
   std::unique_ptr<Shared> shared_{ std::make_unique<Shared>() };
   std::jthread worker_;  // NOTE: Declared last so it is stopped before other members are destroyed
 };

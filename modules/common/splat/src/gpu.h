@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <utility>
 
@@ -112,6 +113,13 @@ auto createTransferBuffer(SDL_GPUDevice* device GRAPE_LIFETIMEBOUND, std::size_t
 /// Copy bytes into a transfer buffer, and record an upload from it into a GPU buffer
 void upload(SDL_GPUDevice* device, SDL_GPUCommandBuffer* cmd, SDL_GPUTransferBuffer* transfer,
             SDL_GPUBuffer* buffer, std::span<const std::byte> bytes);
+
+/// Fill a GPU buffer through a staging buffer of at most chunk_bytes, so that peak memory does not
+/// grow with the buffer size. Blocks until the upload completes.
+/// @param fill Called per chunk with the staging memory to write and its byte offset in the buffer
+void uploadInChunks(SDL_GPUDevice* device, SDL_GPUBuffer* buffer, std::size_t size_bytes,
+                    std::size_t chunk_bytes,
+                    const std::function<void(std::span<std::byte>, std::size_t)>& fill);
 
 /// Acquire a command buffer
 auto acquireCommandBuffer(SDL_GPUDevice* device) -> SDL_GPUCommandBuffer*;

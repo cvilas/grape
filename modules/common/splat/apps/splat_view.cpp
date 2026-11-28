@@ -61,8 +61,9 @@ auto main(int argc, const char* argv[]) -> int {
       std::println(stderr, "{}", scene.error());
       return EXIT_FAILURE;
     }
-    std::println("Loaded {} points or splats from {}, origin {:.3f}", scene->splats.size(),
-                 path.string(), scene->origin);
+    const auto& origin = scene->origin;
+    std::println("Loaded {} points or splats from {}, origin ({:.3f}, {:.3f}, {:.3f})",
+                 scene->splats.size(), path.string(), origin(0), origin(1), origin(2));
 
     auto viewer = grape::splat::Viewer({
         .title = std::format("Splat Viewer - {}", path.filename().string()),

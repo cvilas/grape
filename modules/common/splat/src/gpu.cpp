@@ -4,6 +4,7 @@
 
 #include "gpu.h"
 
+#include <algorithm>
 #include <cstring>
 #include <format>
 #include <limits>
@@ -128,6 +129,49 @@ void upload(SDL_GPUDevice* device, SDL_GPUCommandBuffer* cmd, SDL_GPUTransferBuf
   auto* copy_pass = SDL_BeginGPUCopyPass(cmd);
   SDL_UploadToGPUBuffer(copy_pass, &src, &dst, CYCLE);
   SDL_EndGPUCopyPass(copy_pass);
+}
+
+//-------------------------------------------------------------------------------------------------
+void uploadInChunks(SDL_GPUDevice* device, SDL_GPUBuffer* buffer, std::size_t size_bytes,
+                    std::size_t chunk_bytes,
+                    const std::function<void(std::span<std::byte>, std::size_t)>& fill) {
+  if (size_bytes == 0) {
+    return;
+  }
+  // No cycling: each chunk completes before the staging buffer is reused, and chunks write
+  // disjoint regions of the destination buffer.
+  static constexpr auto NO_CYCLE = false;
+  const auto transfer = createTransferBuffer(device, std::min(size_bytes, chunk_bytes));
+  for (auto offset = 0UZ; offset < size_bytes; offset += chunk_bytes) {
+    const auto len = std::min(chunk_bytes, size_bytes - offset);
+    auto* mapped = SDL_MapGPUTransferBuffer(device, transfer.get(), NO_CYCLE);
+    if (mapped == nullptr) {
+      panic(std::format("SDL_MapGPUTransferBuffer: {}", SDL_GetError()));
+    }
+    fill(std::span{ static_cast<std::byte*>(mapped), len }, offset);
+    SDL_UnmapGPUTransferBuffer(device, transfer.get());
+
+    auto* cmd = acquireCommandBuffer(device);
+    const auto src =
+        SDL_GPUTransferBufferLocation{ .transfer_buffer = transfer.get(), .offset = 0 };
+    const auto dst = SDL_GPUBufferRegion{
+      .buffer = buffer,
+      .offset = checkedSize(offset),
+      .size = checkedSize(len),
+    };
+    auto* copy_pass = SDL_BeginGPUCopyPass(cmd);
+    SDL_UploadToGPUBuffer(copy_pass, &src, &dst, NO_CYCLE);
+    SDL_EndGPUCopyPass(copy_pass);
+    auto* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    if (fence == nullptr) {
+      panic(std::format("SDL_SubmitGPUCommandBufferAndAcquireFence: {}", SDL_GetError()));
+    }
+    const auto done = SDL_WaitForGPUFences(device, true, &fence, 1);
+    SDL_ReleaseGPUFence(device, fence);
+    if (not done) {
+      panic(std::format("SDL_WaitForGPUFences: {}", SDL_GetError()));
+    }
+  }
 }
 
 //-------------------------------------------------------------------------------------------------

@@ -11,8 +11,11 @@
 namespace grape::splat {
 
 //-------------------------------------------------------------------------------------------------
-AsyncSorter::AsyncSorter(std::shared_ptr<const std::vector<Splat>> scene)
-  : scene_(std::move(scene)), worker_([this](const std::stop_token& st) { run(st); }) {
+AsyncSorter::AsyncSorter(std::shared_ptr<const std::vector<Vec3>> positions,
+                         ResultCallback&& on_result)
+  : positions_(std::move(positions))
+  , on_result_(std::move(on_result))
+  , worker_([this](const std::stop_token& st) { run(st); }) {
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -41,10 +44,13 @@ void AsyncSorter::run(const std::stop_token& stop) {
       }
       view = std::exchange(shared_->pending, std::nullopt).value_or(Mat4{});
     }
-    auto order = sortBackToFront(*scene_, view);
+    auto order = sortBackToFront(*positions_, view);
     {
       const auto lock = std::scoped_lock(shared_->mutex);
       shared_->result = std::move(order);
+    }
+    if (on_result_) {
+      on_result_();
     }
   }
 }
