@@ -33,7 +33,8 @@ function(compile_shader shader_id source)
 endfunction()
 compile_shader(splat_vert splat.vert)
 compile_shader(splat_frag splat.frag)
-compile_shader(point_vert splat.vert POINT_CLOUD)
+compile_shader(point_vert point.vert)
+compile_shader(point_frag point.frag)
 add_custom_target(${CMAKE_PROJECT_NAME}_splat_shaders DEPENDS ${SHADER_HEADERS})
 
 set(HEADERS
