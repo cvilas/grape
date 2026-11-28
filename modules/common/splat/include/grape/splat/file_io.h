@@ -31,12 +31,8 @@ struct Scene {
 [[nodiscard]] auto decodeSplat(std::span<const std::byte> data)
     -> std::expected<std::vector<Splat>, std::string>;
 
-/// Encode splats into `.splat` file contents. See docs/file_formats.md
-/// @note Lossy: colour, opacity and rotation are quantised to 8 bits per component
-[[nodiscard]] auto encodeSplat(std::span<const Splat> splats) -> std::vector<std::byte>;
-
-/// Decode the contents of a binary little-endian PLY point cloud or file produced by 3D gaussian
-/// splatting training pipelines (Kerbl et al., 2023). See docs/file_formats.md
+/// Decode the contents of a binary PLY point cloud (either byte order) or file produced by 3D
+/// gaussian splatting training pipelines (Kerbl et al., 2023). See docs/file_formats.md
 /// @note Only the view-independent colour (f_dc_*) is used; higher-order SH (f_rest_*) is ignored
 /// @note Point clouds require x/y/z. RGB must be entirely present or absent; incomplete RGB or
 /// gaussian-specific attributes are rejected. Points are represented as zero-scale splats with
@@ -51,12 +47,5 @@ struct Scene {
 /// @param path Path to file
 /// @return Loaded scene, or a description of the error
 [[nodiscard]] auto load(const std::filesystem::path& path) -> std::expected<Scene, std::string>;
-
-/// Save splats to file in `.splat` format
-/// @param path Path to file
-/// @param splats Splats to save
-/// @return Nothing on success, or a description of the error
-[[nodiscard]] auto save(const std::filesystem::path& path, std::span<const Splat> splats)
-    -> std::expected<void, std::string>;
 
 }  // namespace grape::splat

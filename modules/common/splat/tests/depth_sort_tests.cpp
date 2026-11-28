@@ -2,7 +2,10 @@
 // Copyright (C) 2026 GRAPE Contributors
 //=================================================================================================
 
+#include <algorithm>
 #include <cstdint>
+#include <span>
+#include <utility>
 #include <vector>
 
 #include "catch2/catch_test_macros.hpp"
@@ -13,10 +16,15 @@ namespace {
 
 using grape::splat::ExaminerCamera;
 using grape::splat::ORIGIN;
-using grape::splat::sortBackToFront;
 using grape::splat::Vec3;
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
+
+//-------------------------------------------------------------------------------------------------
+auto sortBackToFront(std::span<const Vec3> positions, const grape::splat::Mat4& view)
+    -> std::vector<std::uint32_t> {
+  return grape::splat::DepthSorter{}.sort(positions, view);
+}
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Splats are ordered farthest first", "[depth_sort]") {
@@ -54,6 +62,27 @@ TEST_CASE("Sort order follows the camera", "[depth_sort]") {
 
   camera.viewAll(ORIGIN, 1.F, Vec3{ 0.F, -1.F, 0.F });  // camera on -Z axis
   CHECK(sortBackToFront(positions, camera.viewMatrix()) == std::vector<std::uint32_t>{ 0, 1 });
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Large scenes sort the same as small ones, with reused memory", "[depth_sort]") {
+  // Enough splats to be split across threads. Depths repeat, so buckets hold many splats each.
+  auto positions = std::vector<Vec3>(1'000'000);
+  for (auto i = 0UZ; i < positions.size(); ++i) {
+    positions.at(i) = Vec3{ 0.F, 0.F, -1.F - static_cast<float>(i % 1000) };
+  }
+  auto sorter = grape::splat::DepthSorter{};
+  auto order = std::vector<std::uint32_t>{};
+  for (auto pass = 0; pass < 2; ++pass) {
+    order = sorter.sort(positions, {}, std::move(order));
+    REQUIRE(order.size() == positions.size());
+    // Farthest first, and within equal depth, in index order
+    CHECK(std::ranges::is_sorted(order, [&](std::uint32_t a, std::uint32_t b) {
+      const auto da = positions.at(a)(2);
+      const auto db = positions.at(b)(2);
+      return (da < db) or (not(db < da) and a < b);
+    }));
+  }
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)

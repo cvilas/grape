@@ -2,12 +2,14 @@
 // Copyright (C) 2026 GRAPE Contributors
 //=================================================================================================
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <numbers>
 #include <span>
 #include <string>
@@ -22,8 +24,6 @@
 namespace {
 
 using Catch::Approx;
-using grape::splat::Quat;
-using grape::splat::Splat;
 using grape::splat::Vec3;
 using grape::splat::Vec3d;
 
@@ -43,49 +43,48 @@ void append(std::vector<std::byte>& data, const T& value) {
 }
 
 //-------------------------------------------------------------------------------------------------
-auto makeTestSplats() -> std::vector<Splat> {
-  constexpr auto IDENTITY_ROTATION = Quat{};
-  return {
-    {
-        .position = Vec3{ 1.F, -2.F, 3.5F },
-        .scale = Vec3{ 0.1F, 0.2F, 0.3F },
-        .rotation = grape::linalg::Quaternionf::fromAxisAngle(
-            grape::splat::normalize(Vec3{ 1.F, 1.F, 0.F }), 0.7F),
-        .color = { .r = 10, .g = 128, .b = 250, .a = 200 },
-    },
-    {
-        .position = Vec3{ -0.25F, 0.F, 100.F },
-        .scale = Vec3{ 1.F, 1.F, 0.001F },
-        .rotation = IDENTITY_ROTATION,
-        .color = { .r = 255, .g = 0, .b = 1, .a = 255 },
-    },
-  };
+/// @return One .splat record. Rotation is quantised: each component of (w, x, y, z) as q·128 + 128
+auto splatRecord(const std::array<float, 3>& position, const std::array<float, 3>& scale,
+                 const std::array<std::uint8_t, 4>& rgba,
+                 const std::array<std::uint8_t, 4>& rotation) -> std::vector<std::byte> {
+  auto data = std::vector<std::byte>{};
+  append(data, position);
+  append(data, scale);
+  append(data, rgba);
+  append(data, rotation);
+  return data;
 }
 
 //-------------------------------------------------------------------------------------------------
-TEST_CASE(".splat encoding round trips", "[file_io]") {
-  const auto splats = makeTestSplats();
-  const auto data = grape::splat::encodeSplat(splats);
-  REQUIRE(data.size() == splats.size() * grape::splat::SPLAT_RECORD_SIZE);
+/// Append value to data in big-endian byte order
+template <typename T>
+void appendBigEndian(std::vector<std::byte>& data, const T& value) {
+  auto bytes = std::bit_cast<std::array<std::byte, sizeof(T)>>(value);
+  std::ranges::reverse(bytes);
+  data.insert(data.end(), bytes.begin(), bytes.end());
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE(".splat decoder reads records", "[file_io]") {
+  auto data = splatRecord({ 1.F, -2.F, 3.5F }, { 0.1F, 0.2F, 0.3F }, { 10, 128, 250, 200 },
+                          { 255, 128, 128, 128 });
+  // 90° about z: (w, x, y, z) = (cos 45°, 0, 0, sin 45°)
+  const auto second = splatRecord({ -0.25F, 0.F, 100.F }, { 1.F, 1.F, 0.001F }, { 255, 0, 1, 255 },
+                                  { 219, 128, 128, 219 });
+  data.insert(data.end(), second.begin(), second.end());
 
   const auto decoded = grape::splat::decodeSplat(data);
   REQUIRE(decoded.has_value());
-  REQUIRE(decoded->size() == splats.size());
-  for (auto i = 0UZ; i < splats.size(); ++i) {
-    const auto& expected = splats.at(i);
-    const auto& actual = decoded->at(i);
-    // position and scale are stored losslessly
-    CHECK(std::bit_cast<std::array<float, 3>>(actual.position) ==
-          std::bit_cast<std::array<float, 3>>(expected.position));
-    CHECK(std::bit_cast<std::array<float, 3>>(actual.scale) ==
-          std::bit_cast<std::array<float, 3>>(expected.scale));
-    CHECK(actual.color == expected.color);
-    // rotation is quantised to 8 bits. q and -q are equivalent.
-    const auto dot = std::abs(
-        (actual.rotation.w * expected.rotation.w) + (actual.rotation.x * expected.rotation.x) +
-        (actual.rotation.y * expected.rotation.y) + (actual.rotation.z * expected.rotation.z));
-    CHECK(dot == Approx(1.F).margin(1e-3));
-  }
+  REQUIRE(decoded->size() == 2);
+  const auto& s0 = decoded->at(0);
+  CHECK(s0.position == Vec3{ 1.F, -2.F, 3.5F });
+  CHECK(s0.scale == Vec3{ 0.1F, 0.2F, 0.3F });
+  CHECK(s0.color == grape::splat::Rgba{ 10, 128, 250, 200 });
+  CHECK(s0.rotation.w == Approx(1.F));
+  const auto& q1 = decoded->at(1).rotation;
+  CHECK(q1.w == Approx(std::numbers::sqrt2_v<float> / 2.F));
+  CHECK(q1.z == Approx(std::numbers::sqrt2_v<float> / 2.F));
+  CHECK(q1.x == Approx(0.F).margin(1e-6));
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -122,48 +121,11 @@ TEST_CASE("PLY decoder reads 3DGS training output", "[file_io]") {
     }
     append(data, std::uint8_t{ 42 });
   };
-  //            x    y     z     nx  ny  nz  dc0  dc1    dc2     rest opac sc0  sc1    sc2
-  write_vertex({
-      1.F,
-      2.F,
-      3.F,
-      0.F,
-      0.F,
-      0.F,
-      0.F,
-      1.77F,
-      -1.77F,
-      9.F,
-      0.F,
-      0.F,
-      -1.F,
-      1.F,
-      // rot (w x y z), unnormalised
-      2.F,
-      0.F,
-      0.F,
-      0.F,
-  });
-  write_vertex({
-      -1.F,
-      0.F,
-      0.F,
-      0.F,
-      0.F,
-      0.F,
-      0.F,
-      0.F,
-      0.F,
-      0.F,
-      10.F,
-      -2.F,
-      -2.F,
-      -2.F,
-      0.F,
-      0.F,
-      0.F,
-      3.F,
-  });
+  // x, y, z, nx, ny, nz, f_dc_0..2, f_rest_0, opacity, scale_0..2, rot_0..3 (w x y z, unnormalised)
+  write_vertex({ 1.F, 2.F, 3.F, 0.F, 0.F, 0.F, 0.F, 1.77F, -1.77F, 9.F, 0.F, 0.F, -1.F, 1.F, 2.F,
+                 0.F, 0.F, 0.F });
+  write_vertex({ -1.F, 0.F, 0.F, 0.F, 0.F, 0.F, 0.F, 0.F, 0.F, 0.F, 10.F, -2.F, -2.F, -2.F, 0.F,
+                 0.F, 0.F, 3.F });
 
   const auto decoded = grape::splat::decodePly(data);
   REQUIRE(decoded.has_value());
@@ -216,6 +178,31 @@ TEST_CASE("PLY decoder reads point clouds", "[file_io]") {
   CHECK(decoded->splats.at(0).scale == Vec3{});
   CHECK(decoded->splats.at(0).color == grape::splat::Rgba{ 10, 20, 30, 255 });
   CHECK(decoded->splats.at(1).color == grape::splat::Rgba{ 255, 128, 0, 255 });
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("PLY decoder reads big-endian files", "[file_io]") {
+  auto data = toBytes("ply\n"
+                      "format binary_big_endian 1.0\n"
+                      "element vertex 2\n"
+                      "property double x\nproperty double y\nproperty float z\n"
+                      "property uchar red\nproperty uchar green\nproperty uchar blue\n"
+                      "end_header\n");
+  appendBigEndian(data, 1.0);
+  appendBigEndian(data, 2.0);
+  appendBigEndian(data, 3.F);
+  append(data, std::array<std::uint8_t, 3>{ 10, 20, 30 });
+  appendBigEndian(data, -1.0);
+  appendBigEndian(data, 0.0);
+  appendBigEndian(data, 1.F);
+  append(data, std::array<std::uint8_t, 3>{ 40, 50, 60 });
+
+  const auto decoded = grape::splat::decodePly(data);
+  REQUIRE(decoded.has_value());
+  REQUIRE(decoded->splats.size() == 2);
+  CHECK(decoded->origin == Vec3d{ 0., 1., 2. });
+  CHECK(decoded->splats.at(0).position == Vec3{ 1.F, 1.F, 1.F });
+  CHECK(decoded->splats.at(1).color == grape::splat::Rgba{ 40, 50, 60, 255 });
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -316,15 +303,31 @@ TEST_CASE("PLY decoder rejects unsupported or malformed input", "[file_io]") {
 }
 
 //-------------------------------------------------------------------------------------------------
-TEST_CASE("Splats can be saved and loaded from file", "[file_io]") {
-  const auto splats = makeTestSplats();
+TEST_CASE("Splats can be loaded from file", "[file_io]") {
+  const auto write = [](const std::filesystem::path& path, std::span<const std::byte> data) {
+    auto file = std::ofstream(path, std::ios::binary);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    file.write(reinterpret_cast<const char*>(data.data()),
+               static_cast<std::streamsize>(data.size()));
+  };
   const auto path = std::filesystem::temp_directory_path() / "grape_splat_file_io_test.splat";
-  REQUIRE(grape::splat::save(path, splats).has_value());
-  const auto loaded = grape::splat::load(path);
+
+  SECTION("splat file") {
+    write(path, splatRecord({ 1.F, 2.F, 3.F }, { 1.F, 1.F, 1.F }, { 1, 2, 3, 4 },
+                            { 255, 128, 128, 128 }));
+    const auto loaded = grape::splat::load(path);
+    REQUIRE(loaded.has_value());
+    CHECK(loaded->origin == Vec3d{});
+    REQUIRE(loaded->splats.size() == 1);
+    CHECK(loaded->splats.at(0).position == Vec3{ 1.F, 2.F, 3.F });
+  }
+  SECTION("empty file") {
+    write(path, {});
+    const auto loaded = grape::splat::load(path);
+    REQUIRE(loaded.has_value());
+    CHECK(loaded->splats.empty());
+  }
   std::filesystem::remove(path);
-  REQUIRE(loaded.has_value());
-  CHECK(loaded->origin == Vec3d{});
-  CHECK(loaded->splats.size() == splats.size());
 }
 
 //-------------------------------------------------------------------------------------------------

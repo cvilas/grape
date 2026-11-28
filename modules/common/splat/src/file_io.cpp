@@ -13,12 +13,16 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
-#include <fstream>
 #include <memory>
 #include <optional>
 #include <string_view>
 #include <system_error>
 #include <utility>
+
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace {
 
@@ -39,16 +43,14 @@ constexpr auto QUAT_SCALE = 128.F;
 
 //-------------------------------------------------------------------------------------------------
 template <typename T>
-auto readAs(std::span<const std::byte> data, std::size_t offset) -> T {
-  auto value = T{};
-  std::memcpy(&value, data.subspan(offset, sizeof(T)).data(), sizeof(T));
-  return value;
-}
-
-//-------------------------------------------------------------------------------------------------
-template <typename T>
-void writeAs(std::span<std::byte> data, std::size_t offset, const T& value) {
-  std::memcpy(data.subspan(offset, sizeof(T)).data(), &value, sizeof(T));
+auto readAs(std::span<const std::byte> data, std::size_t offset,
+            std::endian endian = std::endian::little) -> T {
+  auto bytes = std::array<std::byte, sizeof(T)>{};
+  std::memcpy(bytes.data(), data.subspan(offset, sizeof(T)).data(), sizeof(T));
+  if (endian != std::endian::native) {
+    std::ranges::reverse(bytes);
+  }
+  return std::bit_cast<T>(bytes);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -82,16 +84,6 @@ auto decodeQuantisedQuat(std::array<std::uint8_t, 4> bytes) -> Quat {
       .z = unpack(bytes.at(3)),
       .w = unpack(bytes.at(0)),
   });
-}
-
-//-------------------------------------------------------------------------------------------------
-auto encodeQuantisedQuat(const Quat& quat) -> std::array<std::uint8_t, 4> {
-  const auto pack = [](float value) {
-    return static_cast<std::uint8_t>(
-        std::clamp(std::round((value * QUAT_SCALE) + QUAT_SCALE), 0.F, COLOR_MAX));
-  };
-  const auto qn = normalize(quat);
-  return { pack(qn.w), pack(qn.x), pack(qn.y), pack(qn.z) };
 }
 
 //=================================================================================================
@@ -153,24 +145,25 @@ constexpr auto sizeOf(PlyType type) -> std::size_t {
 }
 
 //-------------------------------------------------------------------------------------------------
-auto readPlyScalar(std::span<const std::byte> data, std::size_t offset, PlyType type) -> double {
+auto readPlyScalar(std::span<const std::byte> data, std::size_t offset, PlyType type,
+                   std::endian endian) -> double {
   switch (type) {
     case PlyType::Int8:
-      return readAs<std::int8_t>(data, offset);
+      return readAs<std::int8_t>(data, offset, endian);
     case PlyType::UInt8:
-      return readAs<std::uint8_t>(data, offset);
+      return readAs<std::uint8_t>(data, offset, endian);
     case PlyType::Int16:
-      return readAs<std::int16_t>(data, offset);
+      return readAs<std::int16_t>(data, offset, endian);
     case PlyType::UInt16:
-      return readAs<std::uint16_t>(data, offset);
+      return readAs<std::uint16_t>(data, offset, endian);
     case PlyType::Int32:
-      return readAs<std::int32_t>(data, offset);
+      return readAs<std::int32_t>(data, offset, endian);
     case PlyType::UInt32:
-      return readAs<std::uint32_t>(data, offset);
+      return readAs<std::uint32_t>(data, offset, endian);
     case PlyType::Float32:
-      return static_cast<double>(readAs<float>(data, offset));
+      return static_cast<double>(readAs<float>(data, offset, endian));
     case PlyType::Float64:
-      return readAs<double>(data, offset);
+      return readAs<double>(data, offset, endian);
   }
   return 0.;
 }
@@ -224,6 +217,7 @@ auto optionalPlyProperties(const PlyElement& element, const std::array<std::stri
 
 //-------------------------------------------------------------------------------------------------
 struct PlyHeader {
+  std::endian endian{ std::endian::little };
   std::size_t data_offset{ 0 };  //!< byte offset of the first element record
   std::vector<PlyElement> elements;
 };
@@ -325,8 +319,13 @@ auto parsePlyHeader(std::span<const std::byte> data) -> std::expected<PlyHeader,
       break;
     }
     if (tokens.at(0) == "format") {
-      if (tokens.size() < 2 or tokens.at(1) != "binary_little_endian") {
-        return std::unexpected("PLY: Only 'binary_little_endian' format is supported");
+      const auto format = (tokens.size() < 2) ? std::string_view{} : tokens.at(1);
+      if (format == "binary_little_endian") {
+        header.endian = std::endian::little;
+      } else if (format == "binary_big_endian") {
+        header.endian = std::endian::big;
+      } else {
+        return std::unexpected("PLY: Only binary formats are supported");
       }
       has_format = true;
     } else if (tokens.at(0) == "element") {
@@ -354,6 +353,54 @@ auto parsePlyHeader(std::span<const std::byte> data) -> std::expected<PlyHeader,
   header.data_offset = pos;
   return header;
 }
+
+//-------------------------------------------------------------------------------------------------
+/// Read-only memory map of a whole file. Pages are read from disk as they are accessed, without a
+/// copy into the process heap.
+class MappedFile {
+public:
+  /// @return Map of the file at path, or a description of the error
+  static auto open(const std::filesystem::path& path) -> std::expected<MappedFile, std::string> {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
+    const auto fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+      return std::unexpected(std::format("Unable to open '{}'", path.string()));
+    }
+    struct stat info{};
+    const auto size = (::fstat(fd, &info) == 0) ? static_cast<std::size_t>(info.st_size) : 0UZ;
+    void* addr = (size > 0) ? ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0) : nullptr;
+    ::close(fd);
+    if (addr == MAP_FAILED) {  // NOLINT(cppcoreguidelines-pro-type-cstyle-cast)
+      return std::unexpected(std::format("Unable to read '{}'", path.string()));
+    }
+    auto file = MappedFile{};
+    if (addr != nullptr) {
+      ::madvise(addr, size, MADV_SEQUENTIAL);
+      file.mapping_ = { static_cast<const std::byte*>(addr), size };
+    }
+    return file;
+  }
+
+  ~MappedFile() {
+    if (not mapping_.empty()) {
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+      ::munmap(const_cast<std::byte*>(mapping_.data()), mapping_.size());
+    }
+  }
+  MappedFile(MappedFile&& other) noexcept : mapping_(std::exchange(other.mapping_, {})) {
+  }
+  MappedFile(const MappedFile&) = delete;
+  auto operator=(const MappedFile&) = delete;
+  auto operator=(MappedFile&&) = delete;
+
+  [[nodiscard]] auto data() const -> std::span<const std::byte> {
+    return mapping_;
+  }
+
+private:
+  MappedFile() = default;
+  std::span<const std::byte> mapping_;
+};
 
 }  // namespace
 
@@ -383,24 +430,6 @@ auto decodeSplat(std::span<const std::byte> data)
     });
   }
   return splats;
-}
-
-//-------------------------------------------------------------------------------------------------
-auto encodeSplat(std::span<const Splat> splats) -> std::vector<std::byte> {
-  auto data = std::vector<std::byte>(splats.size() * SPLAT_RECORD_SIZE);
-  const auto out = std::span{ data };
-  for (auto i = 0UZ; i < splats.size(); ++i) {
-    const auto& splat = splats.at(i);
-    const auto record = out.subspan(i * SPLAT_RECORD_SIZE, SPLAT_RECORD_SIZE);
-    writeAs(record, SPLAT_POSITION_OFFSET,
-            std::array{ splat.position(0), splat.position(1), splat.position(2) });
-    writeAs(record, SPLAT_SCALE_OFFSET,
-            std::array{ splat.scale(0), splat.scale(1), splat.scale(2) });
-    writeAs(record, SPLAT_COLOR_OFFSET,
-            std::array{ splat.color.r, splat.color.g, splat.color.b, splat.color.a });
-    writeAs(record, SPLAT_ROTATION_OFFSET, encodeQuantisedQuat(splat.rotation));
-  }
-  return data;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -461,18 +490,20 @@ auto decodePly(std::span<const std::byte> data) -> std::expected<Scene, std::str
     return std::unexpected(color_props.error());
   }
 
-  const auto read_color_channel = [&data](std::size_t record, const PlyProperty* prop) {
-    const auto value = static_cast<float>(readPlyScalar(data, record + prop->offset, prop->type));
+  const auto endian = header->endian;
+  const auto read_color_channel = [&data, endian](std::size_t record, const PlyProperty* prop) {
+    const auto value =
+        static_cast<float>(readPlyScalar(data, record + prop->offset, prop->type, endian));
     return toUnorm8((prop->type == PlyType::Float32 or prop->type == PlyType::Float64) and
                             value >= 0.F and value <= 1.F ?
                         value :
                         value / COLOR_MAX);
   };
 
-  const auto read_position = [&data, &position_props](std::size_t record) {
+  const auto read_position = [&data, &position_props, endian](std::size_t record) {
     const auto read = [&](std::size_t axis) {
       const auto* const prop = position_props.at(axis);
-      return readPlyScalar(data, record + prop->offset, prop->type);
+      return readPlyScalar(data, record + prop->offset, prop->type, endian);
     };
     return Vec3d{ read(0), read(1), read(2) };
   };
@@ -516,7 +547,8 @@ auto decodePly(std::span<const std::byte> data) -> std::expected<Scene, std::str
 
     for (auto i = 0UZ; i < gaussian_props->value().size(); ++i) {
       const auto* const prop = gaussian_props->value().at(i);
-      values.at(i) = static_cast<float>(readPlyScalar(data, record + prop->offset, prop->type));
+      values.at(i) =
+          static_cast<float>(readPlyScalar(data, record + prop->offset, prop->type, endian));
     }
     // Training optimises unconstrained numbers. The PLY stores those raw values, and each one is
     // mapped into its valid range here, exactly as the training code does when rendering:
@@ -553,36 +585,16 @@ auto load(const std::filesystem::path& path) -> std::expected<Scene, std::string
     return std::unexpected(std::format("Unsupported file extension '{}'", ext));
   }
 
-  auto file = std::ifstream(path, std::ios::binary | std::ios::ate);
+  const auto file = MappedFile::open(path);
   if (not file) {
-    return std::unexpected(std::format("Unable to open '{}'", path.string()));
-  }
-  const auto size = static_cast<std::size_t>(file.tellg());
-  auto data = std::vector<std::byte>(size);
-  file.seekg(0);
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  if (not file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(size))) {
-    return std::unexpected(std::format("Unable to read '{}'", path.string()));
+    return std::unexpected(file.error());
   }
   if (ext == ".ply") {
-    return decodePly(data);
+    return decodePly(file->data());
   }
-  return decodeSplat(data).transform([](std::vector<Splat>&& splats) {
+  return decodeSplat(file->data()).transform([](std::vector<Splat>&& splats) {
     return Scene{ .origin = {}, .splats = std::move(splats) };
   });
-}
-
-//-------------------------------------------------------------------------------------------------
-auto save(const std::filesystem::path& path, std::span<const Splat> splats)
-    -> std::expected<void, std::string> {
-  const auto data = encodeSplat(splats);
-  auto file = std::ofstream(path, std::ios::binary | std::ios::trunc);
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  if (not file or not file.write(reinterpret_cast<const char*>(data.data()),
-                                 static_cast<std::streamsize>(data.size()))) {
-    return std::unexpected(std::format("Unable to write '{}'", path.string()));
-  }
-  return {};
 }
 
 }  // namespace grape::splat

@@ -28,5 +28,5 @@ grape_splat_view --file=modules/splat/models/sample-point-cloud-100k-binary.ply 
 
 ## Finding more scenes
 
-Scenes in `.splat` or binary little-endian `.ply` format can be viewed directly. Check the licence
+Scenes in `.splat` or binary `.ply` format can be viewed directly. Check the licence
 before adding any to this folder; many published captures are for non-commercial use only.

@@ -10,7 +10,7 @@ Suggested reading order:
 2. [`splat.h`](../include/grape/splat/splat.h) and [`splat.cpp`](../src/splat.cpp)
 3. Section 6 (rendering), alongside [`splat.vert`](../src/shaders/splat.vert),
    [`splat.frag`](../src/shaders/splat.frag), [`depth_sort.cpp`](../src/depth_sort.cpp) and the
-   top of [`viewer.cpp`](../src/viewer.cpp)
+   top of [`renderer.cpp`](../src/renderer.cpp)
 4. Sections 7 and 8 (where scenes come from, file formats), with
    [`file_io.cpp`](../src/file_io.cpp)
 5. Section 10 (experiments to try)
@@ -152,7 +152,7 @@ This viewer uses only degree 0. Diffuse scenes look nearly the same; shiny surfa
 ## 6. Rendering
 
 The renderer turns a list of 3D blobs into an image in four steps. Overview in
-[`viewer.cpp`](../src/viewer.cpp).
+[`renderer.cpp`](../src/renderer.cpp).
 
 ```text
             scene (fixed)                 every time the camera moves
@@ -255,7 +255,7 @@ image ← cᵢ·αᵢ + (1 - αᵢ)·image
 
 Expanding this recurrence from i = N down to 1 gives exactly the sum above. The fragment shader
 outputs `(c·α, α)` ('premultiplied alpha'), and the blend state in `createPipeline()`
-([`viewer.cpp`](../src/viewer.cpp)) does the rest.
+([`renderer.cpp`](../src/renderer.cpp)) does the rest.
 
 No depth buffer is needed or used: draw order alone determines what is in front.
 
@@ -309,7 +309,7 @@ There is no single standard. The two formats this viewer reads are described in
 [file_formats.md](./file_formats.md):
 
 - **`.ply`**: Either a point cloud with positions and optional RGB colours, or the direct output of
-  gaussian training, which can include all 48 SH coefficients. The viewer reads binary little-endian
+  gaussian training, which can include all 48 SH coefficients. The viewer reads binary
   PLY and ignores view-dependent coefficients.
 - **`.splat`**: A compact 32-byte record per splat with view-independent colour, opacity and
   rotation quantised to 8 bits.
@@ -324,9 +324,9 @@ Quaternion to rotation matrix             | `rotationOf()` in [`math.h`](../incl
 Projection Σ' = J·W·Σ·Wᵀ·Jᵀ               | Step 3 in [`splat.vert`](../src/shaders/splat.vert)
 Ellipse axes, quad                        | Steps 4 and 5 in [`splat.vert`](../src/shaders/splat.vert)
 Gaussian falloff α = o·exp(-½r²)          | [`splat.frag`](../src/shaders/splat.frag)
-Back to front blending                    | `createPipeline()` in [`viewer.cpp`](../src/viewer.cpp)
-Depth sort                                | `sortBackToFront()` in [`depth_sort.cpp`](../src/depth_sort.cpp)
-Frame loop                                | `Viewer::Impl::render()` in [`viewer.cpp`](../src/viewer.cpp)
+Back to front blending                    | `createPipeline()` in [`renderer.cpp`](../src/renderer.cpp)
+Depth sort                                | `DepthSorter::sort()` in [`depth_sort.cpp`](../src/depth_sort.cpp)
+Frame loop                                | `Renderer::render()` in [`renderer.cpp`](../src/renderer.cpp)
 Log scale, logit opacity, SH colour       | `decodePly()` in [`file_io.cpp`](../src/file_io.cpp)
 Camera and navigation                     | [`examiner_camera.h`](../include/grape/splat/examiner_camera.h), [design.md](./design.md)
 
@@ -337,10 +337,10 @@ Change one thing, rebuild, and look at a scene. Each one isolates an idea from a
 1. **See the blobs.** In `splat.frag`, replace `exp(-0.5 * r2)` with `1.0` (and `MAX_ALPHA` with
    1.0). Every splat becomes a hard-edged opaque ellipse, and the structure of the scene is laid
    bare.
-2. **Shrink every splat.** In `toGpuSplat()` ([`viewer.cpp`](../src/viewer.cpp)), scale the
+2. **Shrink every splat.** In `toGpuSplat()` ([`renderer.cpp`](../src/renderer.cpp)), scale the
    covariance by 0.25 (σ halved). The scene dissolves into separate dots: overlap is what makes
    surfaces continuous.
-3. **Skip the sort.** In `sortBackToFront()`, return the visible indices in file order. Blending
+3. **Skip the sort.** In `DepthSorter::sort()`, return the visible indices in file order. Blending
    now composites in the wrong order and surfaces become murky and view dependent (section 6.4).
 4. **Cut off early.** Set `EXTENT` to 1.0 in `splat.vert` and `EXTENT_SQ` to 1.0 in `splat.frag`.
    Each splat is truncated at 1σ (where G is still 0.61) and the scene looks blotchy.

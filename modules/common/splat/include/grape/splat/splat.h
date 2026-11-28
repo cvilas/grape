@@ -56,6 +56,9 @@ using Covariance = std::array<float, 6>;  // NOLINT(cppcoreguidelines-avoid-magi
 /// @return 3D covariance matrix Σ = R·S·Sᵀ·Rᵀ of the gaussian
 [[nodiscard]] auto covariance(const Splat& splat) -> Covariance;
 
+/// @return true if the scene is a point cloud: every splat has zero scale
+[[nodiscard]] auto isPointCloud(std::span<const Splat> splats) -> bool;
+
 //=================================================================================================
 /// A bounding sphere
 struct Sphere {
@@ -73,10 +76,10 @@ static constexpr auto DEFAULT_BOUNDS_PERCENTILE = 0.5F;
 /// conventional bounding sphere would therefore be too large to frame the subject. Instead, the
 /// centre is the per-axis median of positions and the radius is the given percentile of distances
 /// from that centre.
-/// @param splats The scene
+/// @param positions Splat centres
 /// @param percentile Fraction of splats in [0, 1] to enclose in the sphere
 /// @return Bounding sphere. Zero radius for empty scenes.
-[[nodiscard]] auto computeBounds(std::span<const Splat> splats,
+[[nodiscard]] auto computeBounds(std::span<const Vec3> positions,
                                  float percentile = DEFAULT_BOUNDS_PERCENTILE) -> Sphere;
 
 }  // namespace grape::splat

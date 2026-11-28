@@ -33,32 +33,32 @@ auto covariance(const Splat& splat) -> Covariance {
 }
 
 //-------------------------------------------------------------------------------------------------
-auto computeBounds(std::span<const Splat> splats, float percentile) -> Sphere {
-  if (splats.empty()) {
+auto isPointCloud(std::span<const Splat> splats) -> bool {
+  return std::ranges::all_of(splats, [](const Splat& splat) { return splat.scale == Vec3{}; });
+}
+
+//-------------------------------------------------------------------------------------------------
+auto computeBounds(std::span<const Vec3> positions, float percentile) -> Sphere {
+  if (positions.empty()) {
     return {};
   }
-  const auto count = splats.size();
+  const auto count = positions.size();
   const auto mid = count / 2;
-  const auto median = [&splats, count, mid](auto&& component) {
-    auto values = std::vector<float>(count);
-    std::ranges::transform(splats, values.begin(), component);
+  auto values = std::vector<float>(count);
+  const auto median = [&](std::size_t axis) {
+    std::ranges::transform(positions, values.begin(),
+                           [axis](const Vec3& pos) { return pos(axis); });
     std::ranges::nth_element(values, values.begin() + static_cast<std::ptrdiff_t>(mid));
     return values.at(mid);
   };
-  const auto center = Vec3{
-    median([](const Splat& splat) { return splat.position(0); }),
-    median([](const Splat& splat) { return splat.position(1); }),
-    median([](const Splat& splat) { return splat.position(2); }),
-  };
+  const auto center = Vec3{ median(0), median(1), median(2) };
 
-  auto distances = std::vector<float>(count);
-  std::ranges::transform(splats, distances.begin(), [&center](const Splat& splat) {
-    return linalg::norm(splat.position - center);
-  });
+  std::ranges::transform(positions, values.begin(),
+                         [&center](const Vec3& pos) { return linalg::norm(pos - center); });
   const auto frac = std::clamp(percentile, 0.F, 1.F);
   const auto nth = std::min(count - 1, static_cast<std::size_t>(frac * static_cast<float>(count)));
-  std::ranges::nth_element(distances, distances.begin() + static_cast<std::ptrdiff_t>(nth));
-  return { .center = center, .radius = distances.at(nth) };
+  std::ranges::nth_element(values, values.begin() + static_cast<std::ptrdiff_t>(nth));
+  return { .center = center, .radius = values.at(nth) };
 }
 
 }  // namespace grape::splat
