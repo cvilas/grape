@@ -13,11 +13,21 @@
 //   4. Find the axes of the ellipse described by Σ' (eigen-decomposition).
 //   5. Place this vertex at one corner of a rectangle that spans ±3σ along those axes.
 //
+// Compiled with POINT_CLOUD defined, it reads compact point records instead. A point has zero
+// covariance, so steps 3 and 4 reduce to the constant low-pass footprint.
+//
 // Resource bindings follow SDL GPU conventions for SPIR-V vertex shaders:
 // set 0: storage buffers, set 1: uniform buffers
 
 #version 450
 
+#ifdef POINT_CLOUD
+// One point. Layout must match GpuPoint in viewer.cpp
+struct GpuSplat {
+  vec3 position;  // world frame
+  uint rgba;      // packed RGBA8, R in least significant byte
+};
+#else
 // One splat. Layout must match GpuSplat in viewer.cpp
 struct GpuSplat {
   vec3 position;  // world frame
@@ -27,6 +37,7 @@ struct GpuSplat {
   vec3 cov_b;     // yy, yz, zz
   float pad1;
 };
+#endif
 
 layout(std430, set = 0, binding = 0) readonly buffer SplatBuffer {
   GpuSplat splats[];
@@ -91,6 +102,12 @@ void main() {
     return;
   }
 
+#ifdef POINT_CLOUD
+  // Steps 3 and 4 with Σ = 0: only the low-pass filter remains, a circle of the same size for
+  // every point.
+  const vec2 axis1 = vec2(sqrt(LOW_PASS_PX2), 0.0);
+  const vec2 axis2 = vec2(0.0, sqrt(LOW_PASS_PX2));
+#else
   //-----------------------------------------------------------------------------------------------
   // 3. Project the covariance.
   //
@@ -141,6 +158,7 @@ void main() {
   const vec2 e2 = vec2(-e1.y, e1.x);  // perpendicular
   const vec2 axis1 = min(sqrt(lambda1), MAX_SIGMA_PX) * e1;  // 1σ along the major axis (pixels)
   const vec2 axis2 = min(sqrt(lambda2), MAX_SIGMA_PX) * e2;  // 1σ along the minor axis (pixels)
+#endif
 
   //-----------------------------------------------------------------------------------------------
   // 5. Emit this corner of the ±3σ rectangle, aligned with the ellipse axes.

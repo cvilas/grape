@@ -8,7 +8,9 @@
 //
 //   1. At load time, each splat's 3D covariance is computed once on the CPU (toGpuSplat) and the
 //      whole scene is uploaded to a GPU storage buffer in chunks. It never changes after that.
-//      Only positions (for sorting and picking) and pick sizes are kept on the CPU.
+//      Only positions (for sorting and picking) and pick sizes are kept on the CPU. A point cloud
+//      (all splats of zero scale) has no covariance to store, so it is uploaded in a compact
+//      format (toGpuPoint) and drawn with a variant of the vertex shader.
 //   2. Whenever the camera moves, a worker thread sorts the splats far-to-near (AsyncSorter). The
 //      resulting list of indices is uploaded to a second storage buffer.
 //   3. One instanced draw call renders a 4-vertex quad per splat, in sorted order. The vertex
@@ -49,6 +51,7 @@
 #include "grape/exception.h"
 
 // SPIR-V shader binaries generated at build time. See CMakeLists.txt
+#include "point_vert_spv.h"
 #include "splat_frag_spv.h"
 #include "splat_vert_spv.h"
 
@@ -77,6 +80,14 @@ struct GpuSplat {
 static_assert(sizeof(GpuSplat) == 48);  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
 
 //-------------------------------------------------------------------------------------------------
+/// One point (a splat of zero scale), as the POINT_CLOUD variant of the vertex shader sees it
+struct GpuPoint {
+  std::array<float, 3> position{};
+  std::uint32_t rgba{ 0 };  // RGBA8 packed, R in the least significant byte
+};
+static_assert(sizeof(GpuPoint) == 16);  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+
+//-------------------------------------------------------------------------------------------------
 /// Per-frame camera parameters
 struct CameraUniforms {
   std::array<float, 16> view{};  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
@@ -86,16 +97,30 @@ struct CameraUniforms {
 static_assert(sizeof(CameraUniforms) == 80);  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
 
 //-------------------------------------------------------------------------------------------------
+/// @return Colour packed as RGBA8, R in the least significant byte
+auto packRgba(const grape::splat::Rgba& color) -> std::uint32_t {
+  // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
+  return static_cast<std::uint32_t>(color.r) | (static_cast<std::uint32_t>(color.g) << 8U) |
+         (static_cast<std::uint32_t>(color.b) << 16U) |
+         (static_cast<std::uint32_t>(color.a) << 24U);
+  // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
+}
+
+//-------------------------------------------------------------------------------------------------
+auto toGpuPoint(const Splat& splat) -> GpuPoint {
+  return {
+    .position = { splat.position(0), splat.position(1), splat.position(2) },
+    .rgba = packRgba(splat.color),
+  };
+}
+
+//-------------------------------------------------------------------------------------------------
 auto toGpuSplat(const Splat& splat) -> GpuSplat {
   const auto cov = covariance(splat);
   // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
-  const auto rgba = static_cast<std::uint32_t>(splat.color.r) |
-                    (static_cast<std::uint32_t>(splat.color.g) << 8U) |
-                    (static_cast<std::uint32_t>(splat.color.b) << 16U) |
-                    (static_cast<std::uint32_t>(splat.color.a) << 24U);
   return {
     .position = { splat.position(0), splat.position(1), splat.position(2) },
-    .rgba = rgba,
+    .rgba = packRgba(splat.color),
     .cov_a = { cov.at(0), cov.at(1), cov.at(2) },
     .pad0 = 0.F,
     .cov_b = { cov.at(3), cov.at(4), cov.at(5) },
@@ -105,11 +130,32 @@ auto toGpuSplat(const Splat& splat) -> GpuSplat {
 }
 
 //-------------------------------------------------------------------------------------------------
-auto createPipeline(SDL_GPUDevice* device GRAPE_LIFETIMEBOUND, SDL_Window* window)
-    -> grape::splat::gpu::Pipeline {
+/// Create a GPU buffer holding convert(splat) for each splat. Converts straight into a small
+/// staging buffer, so that no full size copy of the scene exists on the CPU.
+template <typename GpuRecord>
+auto uploadScene(SDL_GPUDevice* device, std::span<const Splat> splats,
+                 GpuRecord (*convert)(const Splat&)) -> grape::splat::gpu::Buffer {
+  static constexpr auto CHUNK_RECORDS = std::size_t{ 1 } << 20U;
+  const auto size_bytes = splats.size() * sizeof(GpuRecord);
+  auto buffer = grape::splat::gpu::createStorageBuffer(device, size_bytes);
+  grape::splat::gpu::uploadInChunks(
+      device, buffer.get(), size_bytes, CHUNK_RECORDS * sizeof(GpuRecord),
+      [splats, convert](std::span<std::byte> chunk, std::size_t offset) {
+        const auto first = offset / sizeof(GpuRecord);
+        for (auto i = 0UZ; i < chunk.size() / sizeof(GpuRecord); ++i) {
+          const auto record = convert(splats.at(first + i));
+          std::memcpy(chunk.subspan(i * sizeof(GpuRecord)).data(), &record, sizeof(GpuRecord));
+        }
+      });
+  return buffer;
+}
+
+//-------------------------------------------------------------------------------------------------
+auto createPipeline(SDL_GPUDevice* device GRAPE_LIFETIMEBOUND, SDL_Window* window,
+                    std::span<const std::uint32_t> vertex_spirv) -> grape::splat::gpu::Pipeline {
   using grape::splat::gpu::createShader;
   // Vertex shader reads 2 storage buffers (splats, order) and 1 uniform buffer (camera)
-  const auto vert = createShader(device, SPLAT_VERT_SPV, SDL_GPU_SHADERSTAGE_VERTEX, 2, 1);
+  const auto vert = createShader(device, vertex_spirv, SDL_GPU_SHADERSTAGE_VERTEX, 2, 1);
   const auto frag = createShader(device, SPLAT_FRAG_SPV, SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0);
 
   // The 'over' operator for premultiplied colour: result = src + (1 - src_alpha) * dst.
@@ -194,15 +240,16 @@ struct Viewer::Impl {
   static constexpr auto PICK_RADIUS_PX = 5.F;
   static constexpr auto PICK_MIN_ALPHA = std::uint8_t{ 32 };
   static constexpr auto UNPICKABLE = -1.F;
-  static constexpr auto UPLOAD_CHUNK_SPLATS = std::size_t{ 1 } << 20U;
 
   Config config;
   gpu::SdlVideo sdl_video;
   std::unique_ptr<SDL_Window, void (*)(SDL_Window*)> window{ nullptr, SDL_DestroyWindow };
   std::unique_ptr<SDL_GPUDevice, void (*)(SDL_GPUDevice*)> device{ nullptr, SDL_DestroyGPUDevice };
   std::unique_ptr<gpu::WindowClaim> claim;
-  gpu::Pipeline pipeline;
-  gpu::Buffer splat_buffer;            // GpuSplat per splat. Uploaded once per scene
+  gpu::Pipeline splat_pipeline;
+  gpu::Pipeline point_pipeline;
+  gpu::Buffer splat_buffer;            // GpuSplat or GpuPoint per splat. Uploaded once per scene
+  bool is_point_cloud{ false };        // splat_buffer holds GpuPoint, drawn by point_pipeline
   gpu::Buffer order_buffer;            // Splat indices, far to near. Uploaded after every sort
   gpu::TransferBuffer order_transfer;  // Staging area for order_buffer uploads
   std::uint32_t draw_count{ 0 };       // Number of splats in order_buffer
@@ -262,7 +309,8 @@ Viewer::Impl::Impl(const Config& cfg) : config(cfg), camera(cfg.fov_y), home(cfg
     panic(std::format("SDL_CreateGPUDevice (SPIR-V/Vulkan required): {}", SDL_GetError()));
   }
   claim = std::make_unique<gpu::WindowClaim>(device.get(), window.get());
-  pipeline = createPipeline(device.get(), window.get());
+  splat_pipeline = createPipeline(device.get(), window.get(), SPLAT_VERT_SPV);
+  point_pipeline = createPipeline(device.get(), window.get(), POINT_VERT_SPV);
   sort_result_event = SDL_RegisterEvents(1);
   if (sort_result_event == 0) {
     panic(std::format("SDL_RegisterEvents: {}", SDL_GetError()));
@@ -296,18 +344,11 @@ void Viewer::Impl::setScene(std::vector<Splat> splats) {
     return;
   }
 
-  // Convert straight into a small staging buffer, so that no full size copy exists on the CPU
-  const auto splat_bytes = splats.size() * sizeof(GpuSplat);
-  splat_buffer = gpu::createStorageBuffer(device.get(), splat_bytes);
-  gpu::uploadInChunks(
-      device.get(), splat_buffer.get(), splat_bytes, UPLOAD_CHUNK_SPLATS * sizeof(GpuSplat),
-      [&splats](std::span<std::byte> chunk, std::size_t offset) {
-        const auto first = offset / sizeof(GpuSplat);
-        for (auto i = 0UZ; i < chunk.size() / sizeof(GpuSplat); ++i) {
-          const auto gpu_splat = toGpuSplat(splats.at(first + i));
-          std::memcpy(chunk.subspan(i * sizeof(GpuSplat)).data(), &gpu_splat, sizeof(GpuSplat));
-        }
-      });
+  // Points have no covariance to store. The compact format renders identically.
+  is_point_cloud =
+      std::ranges::all_of(splats, [](const Splat& splat) { return splat.scale == Vec3{}; });
+  splat_buffer = is_point_cloud ? uploadScene(device.get(), splats, toGpuPoint) :
+                                  uploadScene(device.get(), splats, toGpuSplat);
 
   const auto order_size = splats.size() * sizeof(std::uint32_t);
   order_buffer = gpu::createStorageBuffer(device.get(), order_size);
@@ -582,7 +623,7 @@ void Viewer::Impl::render() {
   if (draw_count > 0) {
     // One instance per splat, 4 vertices (a triangle strip quad) per instance. Instance i draws
     // splat order[i], so splats are drawn far to near.
-    SDL_BindGPUGraphicsPipeline(pass, pipeline.get());
+    SDL_BindGPUGraphicsPipeline(pass, (is_point_cloud ? point_pipeline : splat_pipeline).get());
     const auto buffers = std::array{ splat_buffer.get(), order_buffer.get() };
     SDL_BindGPUVertexStorageBuffers(pass, 0, buffers.data(), buffers.size());
     static constexpr auto VERTICES_PER_SPLAT = 4U;
