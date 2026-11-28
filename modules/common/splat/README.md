@@ -16,8 +16,7 @@ grape_splat_view --file=modules/splat/models/hornedlizard.splat
 grape_splat_view --file=modules/splat/models/sample-point-cloud-100k-binary.ply --up=y
 ```
 
-Point clouds use the same soft, depth-sorted renderer as gaussian splats. Points are shown as
-small, fixed-screen-size markers; see [file formats](./docs/file_formats.md) for supported PLY
+Point clouds are drawn as opaque single-pixel points with a depth test; see [file formats](./docs/file_formats.md) for supported PLY
 properties and limitations.
 
 Option | Default | Description

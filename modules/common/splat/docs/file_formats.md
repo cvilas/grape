@@ -37,9 +37,8 @@ incomplete RGB set is rejected. Each float colour channel in [0, 1] is treated a
 integer values and float values outside that range are interpreted on an 8-bit [0, 255] scale
 and clamped. Other properties, such as normals and `alpha`, are ignored.
 
-Points are represented as zero-scale splats with maximum peak opacity. They have a soft,
-fixed-screen-size footprint, are blended with the same shader as gaussians, and are not rendered
-as fully opaque hard points.
+Points are represented as zero-scale splats with maximum peak opacity, and drawn as opaque
+single pixels (see [design](./design.md)).
 
 Positions are read in double precision and stored relative to their mean (the scene origin,
 returned by the reader), so georeferenced clouds with large coordinates keep float precision.

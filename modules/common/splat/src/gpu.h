@@ -80,6 +80,7 @@ using Shader = Handle<SDL_GPUShader, SDL_ReleaseGPUShader>;
 using Pipeline = Handle<SDL_GPUGraphicsPipeline, SDL_ReleaseGPUGraphicsPipeline>;
 using Buffer = Handle<SDL_GPUBuffer, SDL_ReleaseGPUBuffer>;
 using TransferBuffer = Handle<SDL_GPUTransferBuffer, SDL_ReleaseGPUTransferBuffer>;
+using Texture = Handle<SDL_GPUTexture, SDL_ReleaseGPUTexture>;
 
 //-------------------------------------------------------------------------------------------------
 /// Binds a window to a GPU device for presentation, for the lifetime of the object
@@ -105,6 +106,10 @@ auto createShader(SDL_GPUDevice* device GRAPE_LIFETIMEBOUND, std::span<const std
 /// Create a GPU buffer that shaders can read as a storage buffer
 auto createStorageBuffer(SDL_GPUDevice* device GRAPE_LIFETIMEBOUND, std::size_t size_bytes)
     -> Buffer;
+
+/// Create a 2D depth buffer
+auto createDepthTexture(SDL_GPUDevice* device GRAPE_LIFETIMEBOUND, SDL_GPUTextureFormat format,
+                        std::uint32_t width, std::uint32_t height) -> Texture;
 
 /// Create a CPU-writable staging buffer for uploads to GPU buffers
 auto createTransferBuffer(SDL_GPUDevice* device GRAPE_LIFETIMEBOUND, std::size_t size_bytes)

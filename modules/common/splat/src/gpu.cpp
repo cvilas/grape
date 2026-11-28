@@ -94,6 +94,28 @@ auto createStorageBuffer(SDL_GPUDevice* device, std::size_t size_bytes) -> Buffe
 }
 
 //-------------------------------------------------------------------------------------------------
+auto createDepthTexture(SDL_GPUDevice* device, SDL_GPUTextureFormat format, std::uint32_t width,
+                        std::uint32_t height) -> Texture {
+  const auto info = SDL_GPUTextureCreateInfo{
+    .type = SDL_GPU_TEXTURETYPE_2D,
+    .format = format,
+    // NOLINTNEXTLINE(bugprone-signed-bitwise) - SDL flag macro
+    .usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET,
+    .width = width,
+    .height = height,
+    .layer_count_or_depth = 1,
+    .num_levels = 1,
+    .sample_count = SDL_GPU_SAMPLECOUNT_1,
+    .props = 0,
+  };
+  auto* texture = SDL_CreateGPUTexture(device, &info);
+  if (texture == nullptr) {
+    panic(std::format("SDL_CreateGPUTexture: {}", SDL_GetError()));
+  }
+  return { device, texture };
+}
+
+//-------------------------------------------------------------------------------------------------
 auto createTransferBuffer(SDL_GPUDevice* device, std::size_t size_bytes) -> TransferBuffer {
   const auto info = SDL_GPUTransferBufferCreateInfo{
     .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,

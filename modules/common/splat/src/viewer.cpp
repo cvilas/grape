@@ -8,9 +8,7 @@
 //
 //   1. At load time, each splat's 3D covariance is computed once on the CPU (toGpuSplat) and the
 //      whole scene is uploaded to a GPU storage buffer in chunks. It never changes after that.
-//      Only positions (for sorting and picking) and pick sizes are kept on the CPU. A point cloud
-//      (all splats of zero scale) has no covariance to store, so it is uploaded in a compact
-//      format (toGpuPoint) and drawn with a variant of the vertex shader.
+//      Only positions (for sorting and picking) and pick sizes are kept on the CPU.
 //   2. Whenever the camera moves, a worker thread sorts the splats far-to-near (AsyncSorter). The
 //      resulting list of indices is uploaded to a second storage buffer.
 //   3. One instanced draw call renders a 4-vertex quad per splat, in sorted order. The vertex
@@ -20,8 +18,12 @@
 //   4. The GPU's fixed-function blender composites the quads with the 'over' operator. Because
 //      they arrive far-to-near, each one correctly covers what is behind it.
 //
-// There is no depth buffer and no mesh. Frames are drawn only when something changes. Everything
-// else in this file is window and input handling.
+// There is no depth buffer and no mesh. Frames are drawn only when something changes.
+//
+// Point clouds (all splats of zero scale) take a simpler path. Each point is uploaded as position
+// and colour only (toGpuPoint), and drawn as one opaque pixel with a depth test
+// (shaders/point.vert). Draw order does not matter, so there is no sorting, and points hidden
+// behind others cost little. Everything else in this file is window and input handling.
 
 #include "grape/splat/viewer.h"
 
@@ -51,6 +53,7 @@
 #include "grape/exception.h"
 
 // SPIR-V shader binaries generated at build time. See CMakeLists.txt
+#include "point_frag_spv.h"
 #include "point_vert_spv.h"
 #include "splat_frag_spv.h"
 #include "splat_vert_spv.h"
@@ -80,7 +83,7 @@ struct GpuSplat {
 static_assert(sizeof(GpuSplat) == 48);  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
 
 //-------------------------------------------------------------------------------------------------
-/// One point (a splat of zero scale), as the POINT_CLOUD variant of the vertex shader sees it
+/// One point (a splat of zero scale), as shaders/point.vert sees it
 struct GpuPoint {
   std::array<float, 3> position{};
   std::uint32_t rgba{ 0 };  // RGBA8 packed, R in the least significant byte
@@ -151,12 +154,20 @@ auto uploadScene(SDL_GPUDevice* device, std::span<const Splat> splats,
 }
 
 //-------------------------------------------------------------------------------------------------
+/// Create the pipeline for gaussians (blended, in sorted order) or, given a depth buffer format,
+/// for points (opaque, depth tested)
 auto createPipeline(SDL_GPUDevice* device GRAPE_LIFETIMEBOUND, SDL_Window* window,
-                    std::span<const std::uint32_t> vertex_spirv) -> grape::splat::gpu::Pipeline {
+                    std::optional<SDL_GPUTextureFormat> depth_format)
+    -> grape::splat::gpu::Pipeline {
   using grape::splat::gpu::createShader;
-  // Vertex shader reads 2 storage buffers (splats, order) and 1 uniform buffer (camera)
-  const auto vert = createShader(device, vertex_spirv, SDL_GPU_SHADERSTAGE_VERTEX, 2, 1);
-  const auto frag = createShader(device, SPLAT_FRAG_SPV, SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0);
+  const auto is_opaque = depth_format.has_value();
+  // Vertex shader reads storage buffers (splats and order, or points) and 1 uniform buffer (camera)
+  const auto vert = is_opaque ?
+                        createShader(device, POINT_VERT_SPV, SDL_GPU_SHADERSTAGE_VERTEX, 1, 1) :
+                        createShader(device, SPLAT_VERT_SPV, SDL_GPU_SHADERSTAGE_VERTEX, 2, 1);
+  const auto frag = is_opaque ?
+                        createShader(device, POINT_FRAG_SPV, SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0) :
+                        createShader(device, SPLAT_FRAG_SPV, SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0);
 
   // The 'over' operator for premultiplied colour: result = src + (1 - src_alpha) * dst.
   // Drawn far-to-near, each splat lets through (1 - alpha) of whatever is behind it.
@@ -170,22 +181,31 @@ auto createPipeline(SDL_GPUDevice* device GRAPE_LIFETIMEBOUND, SDL_Window* windo
         .dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
         .alpha_blend_op = SDL_GPU_BLENDOP_ADD,
         .color_write_mask = 0,
-        .enable_blend = true,
+        .enable_blend = not is_opaque,
         .enable_color_write_mask = false,
         .padding1 = 0,
         .padding2 = 0,
     },
   };
-  // No vertex buffers: the vertex shader computes quad corners from gl_VertexIndex. No depth
-  // buffer: visibility comes entirely from the draw order.
+  // No vertex buffers: the vertex shaders read storage buffers. Gaussians are quads (triangle
+  // strips) with corners computed from gl_VertexIndex; points are single vertices.
   auto info = SDL_GPUGraphicsPipelineCreateInfo{};
   info.vertex_shader = vert.get();
   info.fragment_shader = frag.get();
-  info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
+  info.primitive_type =
+      is_opaque ? SDL_GPU_PRIMITIVETYPE_POINTLIST : SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
   info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
   info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
   info.target_info.color_target_descriptions = &color_target;
   info.target_info.num_color_targets = 1;
+  if (is_opaque) {
+    // Depth is reversed (see point.vert): nearer is greater
+    info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER;
+    info.depth_stencil_state.enable_depth_test = true;
+    info.depth_stencil_state.enable_depth_write = true;
+    info.target_info.depth_stencil_format = *depth_format;
+    info.target_info.has_depth_stencil_target = true;
+  }
 
   auto* pipeline = SDL_CreateGPUGraphicsPipeline(device, &info);
   if (pipeline == nullptr) {
@@ -248,6 +268,9 @@ struct Viewer::Impl {
   std::unique_ptr<gpu::WindowClaim> claim;
   gpu::Pipeline splat_pipeline;
   gpu::Pipeline point_pipeline;
+  SDL_GPUTextureFormat depth_format{ SDL_GPU_TEXTUREFORMAT_INVALID };
+  gpu::Texture depth_texture;  // For point_pipeline. Matches the swapchain size
+  std::pair<std::uint32_t, std::uint32_t> depth_size{ 0, 0 };
   gpu::Buffer splat_buffer;            // GpuSplat or GpuPoint per splat. Uploaded once per scene
   bool is_point_cloud{ false };        // splat_buffer holds GpuPoint, drawn by point_pipeline
   gpu::Buffer order_buffer;            // Splat indices, far to near. Uploaded after every sort
@@ -309,8 +332,17 @@ Viewer::Impl::Impl(const Config& cfg) : config(cfg), camera(cfg.fov_y), home(cfg
     panic(std::format("SDL_CreateGPUDevice (SPIR-V/Vulkan required): {}", SDL_GetError()));
   }
   claim = std::make_unique<gpu::WindowClaim>(device.get(), window.get());
-  splat_pipeline = createPipeline(device.get(), window.get(), SPLAT_VERT_SPV);
-  point_pipeline = createPipeline(device.get(), window.get(), POINT_VERT_SPV);
+  // Render at most one frame ahead of the display, for least lag between input and image
+  if (not SDL_SetGPUAllowedFramesInFlight(device.get(), 1)) {
+    panic(std::format("SDL_SetGPUAllowedFramesInFlight: {}", SDL_GetError()));
+  }
+  depth_format = SDL_GPUTextureSupportsFormat(device.get(), SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+                                              SDL_GPU_TEXTURETYPE_2D,
+                                              SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET) ?
+                     SDL_GPU_TEXTUREFORMAT_D32_FLOAT :
+                     SDL_GPU_TEXTUREFORMAT_D24_UNORM;
+  splat_pipeline = createPipeline(device.get(), window.get(), std::nullopt);
+  point_pipeline = createPipeline(device.get(), window.get(), depth_format);
   sort_result_event = SDL_RegisterEvents(1);
   if (sort_result_event == 0) {
     panic(std::format("SDL_RegisterEvents: {}", SDL_GetError()));
@@ -326,6 +358,8 @@ void Viewer::Impl::setScene(std::vector<Splat> splats) {
   splat_buffer.reset();
   order_buffer.reset();
   order_transfer.reset();
+  depth_texture.reset();
+  depth_size = { 0, 0 };
   dirty = true;
 
   bounds = computeBounds(splats);
@@ -344,11 +378,15 @@ void Viewer::Impl::setScene(std::vector<Splat> splats) {
     return;
   }
 
-  // Points have no covariance to store. The compact format renders identically.
   is_point_cloud =
       std::ranges::all_of(splats, [](const Splat& splat) { return splat.scale == Vec3{}; });
-  splat_buffer = is_point_cloud ? uploadScene(device.get(), splats, toGpuPoint) :
-                                  uploadScene(device.get(), splats, toGpuSplat);
+  if (is_point_cloud) {
+    // Opaque and depth tested, so drawn in any order without sorting
+    splat_buffer = uploadScene(device.get(), splats, toGpuPoint);
+    draw_count = static_cast<std::uint32_t>(splats.size());
+    return;
+  }
+  splat_buffer = uploadScene(device.get(), splats, toGpuSplat);
 
   const auto order_size = splats.size() * sizeof(std::uint32_t);
   order_buffer = gpu::createStorageBuffer(device.get(), order_size);
@@ -619,15 +657,36 @@ void Viewer::Impl::render() {
   target.clear_color = SDL_FColor{ .r = 0.F, .g = 0.F, .b = 0.F, .a = 1.F };
   target.load_op = SDL_GPU_LOADOP_CLEAR;
   target.store_op = SDL_GPU_STOREOP_STORE;
-  auto* pass = SDL_BeginGPURenderPass(cmd, &target, 1, nullptr);
+  auto depth_target = SDL_GPUDepthStencilTargetInfo{};
+  if (is_point_cloud) {
+    if (depth_size != std::pair{ width, height }) {
+      depth_texture = gpu::createDepthTexture(device.get(), depth_format, width, height);
+      depth_size = { width, height };
+    }
+    depth_target.texture = depth_texture.get();
+    depth_target.clear_depth = 0.F;  // reversed depth: 0 is infinitely far
+    depth_target.load_op = SDL_GPU_LOADOP_CLEAR;
+    depth_target.store_op = SDL_GPU_STOREOP_DONT_CARE;
+    depth_target.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+    depth_target.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+  }
+  auto* pass = SDL_BeginGPURenderPass(cmd, &target, 1, is_point_cloud ? &depth_target : nullptr);
   if (draw_count > 0) {
-    // One instance per splat, 4 vertices (a triangle strip quad) per instance. Instance i draws
-    // splat order[i], so splats are drawn far to near.
-    SDL_BindGPUGraphicsPipeline(pass, (is_point_cloud ? point_pipeline : splat_pipeline).get());
-    const auto buffers = std::array{ splat_buffer.get(), order_buffer.get() };
-    SDL_BindGPUVertexStorageBuffers(pass, 0, buffers.data(), buffers.size());
-    static constexpr auto VERTICES_PER_SPLAT = 4U;
-    SDL_DrawGPUPrimitives(pass, VERTICES_PER_SPLAT, draw_count, 0, 0);
+    if (is_point_cloud) {
+      // One vertex per point, in any order
+      SDL_BindGPUGraphicsPipeline(pass, point_pipeline.get());
+      auto* const buffer = splat_buffer.get();
+      SDL_BindGPUVertexStorageBuffers(pass, 0, &buffer, 1);
+      SDL_DrawGPUPrimitives(pass, draw_count, 1, 0, 0);
+    } else {
+      // One instance per splat, 4 vertices (a triangle strip quad) per instance. Instance i draws
+      // splat order[i], so splats are drawn far to near.
+      SDL_BindGPUGraphicsPipeline(pass, splat_pipeline.get());
+      const auto buffers = std::array{ splat_buffer.get(), order_buffer.get() };
+      SDL_BindGPUVertexStorageBuffers(pass, 0, buffers.data(), buffers.size());
+      static constexpr auto VERTICES_PER_SPLAT = 4U;
+      SDL_DrawGPUPrimitives(pass, VERTICES_PER_SPLAT, draw_count, 0, 0);
+    }
   }
   SDL_EndGPURenderPass(pass);
 

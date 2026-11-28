@@ -18,15 +18,15 @@ upload goes through a fixed size staging buffer in chunks, so load time memory d
 a second copy of the scene. Afterwards the CPU keeps only what sorting, picking and view all
 need: positions, the largest scale of each gaussian, and the scene bounds (16 bytes per gaussian).
 
-A scene in which every gaussian has zero scale (a point cloud) has no covariance to store. It is
-uploaded in a compact format (position and colour, 16 bytes per point) and drawn by a variant of
-the vertex shader compiled with `POINT_CLOUD` defined, which replaces the covariance projection
-with the constant low-pass footprint. The image is the same.
-
 Each PLY point is represented by a `Splat` with zero scale, identity rotation and maximum peak
-opacity. It follows the same sorting and rendering pipeline as gaussians. The screen-space
-low-pass term gives it a fixed-size, soft footprint, rather than a world-space radius; fragment
-alpha is capped at 0.99 and falls off towards its edges.
+opacity. A scene in which every splat has zero scale (a point cloud) takes a separate, cheaper
+path:
+
+- It is uploaded in a compact format: position and colour, 16 bytes per point.
+- Each point is drawn as one opaque pixel, from a point list (`src/shaders/point.vert`,
+  `point.frag`), with a depth test, instead of a blended gaussian. Draw order does not matter, so points are
+  never sorted, and overlapping points are cheap. Depth is reversed (`near / depth`, cleared to
+  0) and stored as a float, which keeps precision at all distances without a far plane.
 
 ## Rendering pipeline
 
@@ -114,8 +114,8 @@ File                                  | Contents
 - Requires a Vulkan capable GPU (shaders are compiled to SPIR-V at build time)
 - No view-dependent colour (spherical harmonics beyond degree 0 are ignored)
 - Depth sort is per-splat on the CPU. Overlapping splats may 'pop' as the view changes.
-- Point markers have a fixed screen-space footprint and are blended, not rendered as hard,
-  depth-tested points. Point size is not configurable.
+- Points are drawn as single pixels, so close up a cloud looks sparse. Point size is not
+  configurable.
 - Build requires `glslangValidator` (`glslang-tools` package, installed by 
   `toolchains/install_base.sh`)
 
