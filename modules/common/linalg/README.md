@@ -4,10 +4,6 @@
 
 A simple linear algebra library for robotic applications
 
-- [Design notes](./docs/design.md) 
-- [Worked example](./examples/example.cpp)
-- [Benchmarks](./docs/benchmarking/benchmarking.md)
-
 ## Design considerations
 
 - Header-only
@@ -22,6 +18,12 @@ A simple linear algebra library for robotic applications
 - Numerically precise: fused multiply-adds, cancellation-safe cross products, pivoted elimination 
 - Unambiguous APIs: Use of `Nan` and `std::nullopt` to report invalid results
 - Interoperable with third party libraries such as glm and Eigen. Elements stored contiguously, so adapters are trivial
+
+## References
+
+- [Design notes](./docs/design.md) 
+- [Worked example](./examples/example.cpp)
+- [Benchmarks](./docs/benchmarking/benchmarking.md)
 
 ## Status
 
