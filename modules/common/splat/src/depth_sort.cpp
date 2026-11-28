@@ -85,6 +85,7 @@ auto DepthSorter::sort(std::span<const Vec3> positions, const Mat4& view,
     const auto [first, last] = range(thread);
     for (auto i = first; i < last; ++i) {
       if (depths_[i] > 0.F) {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
         ++counts[bucket_of(depths_[i])];
       }
     }
@@ -112,6 +113,7 @@ auto DepthSorter::sort(std::span<const Vec3> positions, const Mat4& view,
     const auto [first, last] = range(thread);
     for (auto i = first; i < last; ++i) {
       if (depths_[i] > 0.F) {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
         out[counts[bucket_of(depths_[i])]++] = static_cast<std::uint32_t>(i);
       }
     }

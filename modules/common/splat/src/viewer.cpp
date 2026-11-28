@@ -36,7 +36,6 @@
 namespace {
 
 using grape::splat::ExaminerCamera;
-using grape::splat::Mat4;
 using grape::splat::Splat;
 using grape::splat::Vec3;
 

@@ -30,3 +30,13 @@ grape_splat_view --file=modules/splat/models/sample-point-cloud-100k-binary.ply 
 
 Scenes in `.splat` or binary `.ply` format can be viewed directly. Check the licence
 before adding any to this folder; many published captures are for non-commercial use only.
+
+Larger point clouds, useful for testing performance, that are not included here:
+
+Name | Points | Size | Download | Licence
+-----|--------|------|----------|--------
+Toronto-3D | 78.3M in 4 tiles (`L001`..`L004`), up to ~40M each | 0.4 to 1.7 GB per tile | [OneDrive](https://1drv.ms/u/s!Amlc6yZnF87psX6hKS8VOQllVvj4?e=yWhrYX) or [Baidu](https://pan.baidu.com/s/16FVZqPU-I56rFRrGWoaxXA) (code `aewp`). See [WeikaiTan/Toronto-3D](https://github.com/WeikaiTan/Toronto-3D) | [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)
+Eagle (Open3D) | 796,825 | 22 MB | [EaglePointCloud.ply](https://github.com/isl-org/open3d_downloads/releases/download/20220201-data/EaglePointCloud.ply) | See [Open3D datasets](https://www.open3d.org/docs/latest/tutorial/data/index.html)
+
+Toronto-3D tiles are coloured mobile lidar scans in UTM coordinates (z up), which the PLY reader
+recentres on load. Both open without conversion.
