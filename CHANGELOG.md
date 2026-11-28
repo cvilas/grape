@@ -1,5 +1,38 @@
 # Changelog
 
+## [1.0.0](https://github.com/cvilas/grape/compare/v0.15.0...v1.0.0) (2026-11-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* **splat:** simplifies module and speeds up sorting
+* **splat:** renders on demand and reduces memory use
+* **splat:** keeps precision of large PLY coordinates
+* **splat:** supports point clouds
+
+### Features
+
+* **splat:** keeps precision of large PLY coordinates ([dfb6ed6](https://github.com/cvilas/grape/commit/dfb6ed6d46fe44328d87f3abd92717d69c29d986))
+* **splat:** supports point clouds ([0ab45fb](https://github.com/cvilas/grape/commit/0ab45fb4e77080d763001b9955b7a36ab96969bd))
+
+
+### Bug Fixes
+
+* **realtime:** improves profiliing in the thread example program ([fc1b3ba](https://github.com/cvilas/grape/commit/fc1b3bab25fa61db1ff878befd61ef02a1175b4e))
+* **splat:** fixes linter warnings and lists point clouds for performance testing ([efa2427](https://github.com/cvilas/grape/commit/efa2427455d32a9f5acaeaad4667f63b6b087784))
+
+
+### Performance Improvements
+
+* **splat:** draws point clouds as opaque, depth tested points ([8bf9f88](https://github.com/cvilas/grape/commit/8bf9f88768a299fe87a0fd8450f47105fe02d0f3))
+* **splat:** renders on demand and reduces memory use ([a2bf5bf](https://github.com/cvilas/grape/commit/a2bf5bfb8ebe26faeb757e0862eacb90c2c85f2d))
+* **splat:** uploads point clouds in a compact format ([5b95abc](https://github.com/cvilas/grape/commit/5b95abcbcf0acc6c0913e1944a8ac0f453817745))
+
+
+### Code Refactoring
+
+* **splat:** simplifies module and speeds up sorting ([080dcce](https://github.com/cvilas/grape/commit/080dcce61a184c062ee960dcc5de180181e24ddf))
+
 ## [0.15.0](https://github.com/cvilas/grape/compare/v0.14.1...v0.15.0) (2026-11-27)
 
 
