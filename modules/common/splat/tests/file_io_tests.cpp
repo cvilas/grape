@@ -25,6 +25,7 @@ using Catch::Approx;
 using grape::splat::Quat;
 using grape::splat::Splat;
 using grape::splat::Vec3;
+using grape::splat::Vec3d;
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
 
@@ -166,12 +167,11 @@ TEST_CASE("PLY decoder reads 3DGS training output", "[file_io]") {
 
   const auto decoded = grape::splat::decodePly(data);
   REQUIRE(decoded.has_value());
-  REQUIRE(decoded->size() == 2);
+  REQUIRE(decoded->splats.size() == 2);
+  CHECK(decoded->origin == Vec3d{ 0., 1., 1.5 });
 
-  const auto& s0 = decoded->at(0);
-  CHECK(s0.position(0) == Approx(1.F));
-  CHECK(s0.position(1) == Approx(2.F));
-  CHECK(s0.position(2) == Approx(3.F));
+  const auto& s0 = decoded->splats.at(0);
+  CHECK(s0.position == Vec3{ 1.F, 1.F, 1.5F });
   CHECK(s0.scale(0) == Approx(1.F));
   CHECK(s0.scale(1) == Approx(std::exp(-1.F)));
   CHECK(s0.scale(2) == Approx(std::numbers::e_v<float>));
@@ -181,33 +181,81 @@ TEST_CASE("PLY decoder reads 3DGS training output", "[file_io]") {
   CHECK(s0.color.b == 0);    // 0.5 - SH_C0 * 1.77 ≈ 0.001
   CHECK(s0.color.a == 128);  // sigmoid(0)
 
-  const auto& s1 = decoded->at(1);
-  CHECK(s1.position(0) == Approx(-1.F));
+  const auto& s1 = decoded->splats.at(1);
+  CHECK(s1.position == Vec3{ -1.F, -1.F, -1.5F });
   CHECK(s1.rotation.z == Approx(1.F));
   CHECK(s1.color.a == 255);  // sigmoid(10)
 }
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("PLY decoder reads point clouds", "[file_io]") {
-  auto data = toBytes(
-      "ply\n"
-      "format binary_little_endian 1.0\n"
-      "element vertex 2\n"
-      "property float x\nproperty float y\nproperty float z\n"
-      "property uchar red\nproperty uchar green\nproperty uchar blue\n"
-      "end_header\n");
-  append(data, std::array{ 1.F, 2.F, 3.F, });
+  auto data = toBytes("ply\n"
+                      "format binary_little_endian 1.0\n"
+                      "element vertex 2\n"
+                      "property float x\nproperty float y\nproperty float z\n"
+                      "property uchar red\nproperty uchar green\nproperty uchar blue\n"
+                      "end_header\n");
+  append(data, std::array{
+                   1.F,
+                   2.F,
+                   3.F,
+               });
   append(data, std::array<std::uint8_t, 3>{ 10, 20, 30 });
-  append(data, std::array{ -1.F, 0.F, 0.5F, });
+  append(data, std::array{
+                   -1.F,
+                   0.F,
+                   0.5F,
+               });
   append(data, std::array<std::uint8_t, 3>{ 255, 128, 0 });
 
   const auto decoded = grape::splat::decodePly(data);
   REQUIRE(decoded.has_value());
-  REQUIRE(decoded->size() == 2);
-  CHECK(decoded->at(0).position == Vec3{ 1.F, 2.F, 3.F });
-  CHECK(decoded->at(0).scale == Vec3{});
-  CHECK(decoded->at(0).color == grape::splat::Rgba{ 10, 20, 30, 255 });
-  CHECK(decoded->at(1).color == grape::splat::Rgba{ 255, 128, 0, 255 });
+  REQUIRE(decoded->splats.size() == 2);
+  CHECK(decoded->origin == Vec3d{ 0., 1., 1.75 });
+  CHECK(decoded->splats.at(0).position == Vec3{ 1.F, 1.F, 1.25F });
+  CHECK(decoded->splats.at(0).scale == Vec3{});
+  CHECK(decoded->splats.at(0).color == grape::splat::Rgba{ 10, 20, 30, 255 });
+  CHECK(decoded->splats.at(1).color == grape::splat::Rgba{ 255, 128, 0, 255 });
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("PLY decoder keeps precision of large coordinates", "[file_io]") {
+  // UTM-like coordinates, where float spacing is 0.5 m
+  auto data = toBytes("ply\n"
+                      "format binary_little_endian 1.0\n"
+                      "element vertex 2\n"
+                      "property double x\nproperty double y\nproperty double z\n"
+                      "end_header\n");
+  append(data, std::array{ 627285.01, 4841948.02, 100.0 });
+  append(data, std::array{ 627285.03, 4841948.05, 100.0 });
+
+  const auto decoded = grape::splat::decodePly(data);
+  REQUIRE(decoded.has_value());
+  CHECK(decoded->origin(0) == Approx(627285.02));
+  CHECK(decoded->origin(1) == Approx(4841948.035));
+  const auto& p0 = decoded->splats.at(0).position;
+  const auto& p1 = decoded->splats.at(1).position;
+  CHECK(p1(0) - p0(0) == Approx(0.02F).margin(1e-6F));
+  CHECK(p1(1) - p0(1) == Approx(0.03F).margin(1e-6F));
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("PLY decoder excludes non-finite positions from the origin", "[file_io]") {
+  auto data = toBytes("ply\n"
+                      "format binary_little_endian 1.0\n"
+                      "element vertex 3\n"
+                      "property float x\nproperty float y\nproperty float z\n"
+                      "end_header\n");
+  append(data, std::array{ 2.F, 4.F, 6.F });
+  append(data, std::array{ std::nanf(""), 0.F, 0.F });
+  append(data, std::array{ 4.F, 6.F, 8.F });
+
+  const auto decoded = grape::splat::decodePly(data);
+  REQUIRE(decoded.has_value());
+  REQUIRE(decoded->splats.size() == 3);
+  CHECK(decoded->origin == Vec3d{ 3., 5., 7. });
+  CHECK(decoded->splats.at(0).position == Vec3{ -1.F, -1.F, -1.F });
+  CHECK(std::isnan(decoded->splats.at(1).position(0)));
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -239,18 +287,18 @@ TEST_CASE("PLY decoder rejects unsupported or malformed input", "[file_io]") {
     CHECK(result.error().contains("'y'"));
   }
   SECTION("partial gaussian attributes") {
-    auto data = header("binary_little_endian",
-                       "property float x\nproperty float y\nproperty float z\n"
-                       "property float opacity\n");
+    auto data =
+        header("binary_little_endian", "property float x\nproperty float y\nproperty float z\n"
+                                       "property float opacity\n");
     data.resize(data.size() + (4 * sizeof(float)));
     const auto result = grape::splat::decodePly(data);
     REQUIRE_FALSE(result);
     CHECK(result.error().contains("'f_dc_0'"));
   }
   SECTION("partial point colours") {
-    auto data = header("binary_little_endian",
-                       "property float x\nproperty float y\nproperty float z\n"
-                       "property uchar red\n");
+    auto data =
+        header("binary_little_endian", "property float x\nproperty float y\nproperty float z\n"
+                                       "property uchar red\n");
     data.resize(data.size() + (3 * sizeof(float)) + sizeof(std::uint8_t));
     const auto result = grape::splat::decodePly(data);
     REQUIRE_FALSE(result);
@@ -275,7 +323,8 @@ TEST_CASE("Splats can be saved and loaded from file", "[file_io]") {
   const auto loaded = grape::splat::load(path);
   std::filesystem::remove(path);
   REQUIRE(loaded.has_value());
-  CHECK(loaded->size() == splats.size());
+  CHECK(loaded->origin == Vec3d{});
+  CHECK(loaded->splats.size() == splats.size());
 }
 
 //-------------------------------------------------------------------------------------------------

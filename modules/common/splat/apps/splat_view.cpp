@@ -56,19 +56,20 @@ auto main(int argc, const char* argv[]) -> int {
             .parse(argc, argv);
 
     const auto path = std::filesystem::path(args.get<std::string>("file"));
-    auto splats = grape::splat::load(path);
-    if (not splats) {
-      std::println(stderr, "{}", splats.error());
+    auto scene = grape::splat::load(path);
+    if (not scene) {
+      std::println(stderr, "{}", scene.error());
       return EXIT_FAILURE;
     }
-    std::println("Loaded {} points or splats from {}", splats->size(), path.string());
+    std::println("Loaded {} points or splats from {}, origin {:.3f}", scene->splats.size(),
+                 path.string(), scene->origin);
 
     auto viewer = grape::splat::Viewer({
         .title = std::format("Splat Viewer - {}", path.filename().string()),
         .up = parseAxis(args.get<std::string>("up")),
         .fov_y = args.get<float>("fov") * std::numbers::pi_v<float> / HALF_TURN_DEG,
     });
-    viewer.setScene(std::move(*splats));
+    viewer.setScene(std::move(scene->splats));
     while (viewer.processEvents()) {
       viewer.render();
     }

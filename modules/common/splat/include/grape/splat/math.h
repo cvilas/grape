@@ -21,6 +21,9 @@ namespace grape::splat {
 /// 3D vector. Units are context dependent (typically metres).
 using Vec3 = linalg::Vector<3, float>;
 
+/// Double precision 3D vector, for world coordinates too large for float (e.g. georeferenced)
+using Vec3d = linalg::Vector<3, double>;
+
 /// Rotation quaternion, q = [x, y, z, w] with w the scalar part
 using Quat = linalg::Quaternion<float>;
 
