@@ -18,6 +18,11 @@ upload goes through a fixed size staging buffer in chunks, so load time memory d
 a second copy of the scene. Afterwards the CPU keeps only what sorting, picking and view all
 need: positions, the largest scale of each gaussian, and the scene bounds (16 bytes per gaussian).
 
+A scene in which every gaussian has zero scale (a point cloud) has no covariance to store. It is
+uploaded in a compact format (position and colour, 16 bytes per point) and drawn by a variant of
+the vertex shader compiled with `POINT_CLOUD` defined, which replaces the covariance projection
+with the constant low-pass footprint. The image is the same.
+
 Each PLY point is represented by a `Splat` with zero scale, identity rotation and maximum peak
 opacity. It follows the same sorting and rendering pipeline as gaussians. The screen-space
 low-pass term gives it a fixed-size, soft footprint, rather than a world-space radius; fragment

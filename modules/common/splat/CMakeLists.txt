@@ -14,20 +14,26 @@ find_package(SDL3 ${SDL3_VERSION_REQUIRED} REQUIRED)
 find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
 set(SHADER_OUTPUT_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 set(SHADER_HEADERS "")
-foreach(shader splat.vert splat.frag)
-  string(REPLACE "." "_" shader_id ${shader})
+# Compile src/shaders/<source> to <shader_id>_spv.h. Extra arguments are preprocessor definitions.
+function(compile_shader shader_id source)
   string(TOUPPER "${shader_id}_SPV" shader_var)
   set(shader_header ${SHADER_OUTPUT_DIR}/${shader_id}_spv.h)
+  list(TRANSFORM ARGN PREPEND "-D" OUTPUT_VARIABLE defines)
   add_custom_command(
     OUTPUT ${shader_header}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_OUTPUT_DIR}
-    COMMAND ${GLSLANG_VALIDATOR} -V --target-env vulkan1.0 --quiet --vn ${shader_var} -o
-            ${shader_header} ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/${shader}
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/${shader}
-    COMMENT "Compiling shader ${shader}"
+    COMMAND ${GLSLANG_VALIDATOR} -V --target-env vulkan1.0 --quiet ${defines} --vn ${shader_var} -o
+            ${shader_header} ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/${source}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/${source}
+    COMMENT "Compiling shader ${shader_id}"
     VERBATIM)
-  list(APPEND SHADER_HEADERS ${shader_header})
-endforeach()
+  set(SHADER_HEADERS
+      ${SHADER_HEADERS} ${shader_header}
+      PARENT_SCOPE)
+endfunction()
+compile_shader(splat_vert splat.vert)
+compile_shader(splat_frag splat.frag)
+compile_shader(point_vert splat.vert POINT_CLOUD)
 add_custom_target(${CMAKE_PROJECT_NAME}_splat_shaders DEPENDS ${SHADER_HEADERS})
 
 set(HEADERS
