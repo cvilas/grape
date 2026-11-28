@@ -49,6 +49,8 @@ set(SOURCES
     src/file_io.cpp
     src/gpu.h
     src/gpu.cpp
+    src/renderer.h
+    src/renderer.cpp
     src/splat.cpp
     src/viewer.cpp)
 

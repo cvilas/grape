@@ -103,9 +103,10 @@ File                                  | Contents
 `include/grape/splat/splat.h`         | The splat primitive and its covariance
 `src/shaders/splat.vert`, `splat.frag`| Projection and shading of one splat. The heart of the renderer
 `include/grape/splat/depth_sort.h`    | Back to front ordering
-`src/viewer.cpp`                      | Frame loop, GPU pipeline, mouse and keyboard handling
+`src/renderer.cpp`                    | GPU resources, pipelines and the frame. Gaussian and point paths
+`src/viewer.cpp`                      | Window, event loop, mouse and keyboard handling, picking
 `include/grape/splat/examiner_camera.h` | OpenInventor-style orbiting camera
-`include/grape/splat/file_io.h`       | `.splat` and `.ply` reading; `.splat` writing
+`include/grape/splat/file_io.h`       | `.splat` and `.ply` reading
 `include/grape/splat/math.h`          | Rendering math built on [grape::linalg](../../../common/linalg/README.md): type aliases, degenerate-input policies, GPU matrix layout
 `src/gpu.h`, `src/async_sorter.h`     | SDL GPU and threading plumbing
 

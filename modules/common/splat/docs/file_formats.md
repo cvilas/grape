@@ -3,14 +3,14 @@
 - `.splat` (native): The compact format from [antimatter15/splat](https://github.com/antimatter15/splat), 
   widely supported by web viewers and conversion tools. 32 bytes per gaussian, colour without 
   view-dependent effects. Chosen for being simple, compact and memory-mappable.
-- `.ply`: Binary little-endian point clouds, or output of the reference
+- `.ply`: Binary point clouds, or output of the reference
   [3D gaussian splatting](https://github.com/graphdeco-inria/gaussian-splatting)
   implementation. Only the view-independent (DC) colour is used for gaussians.
 
-Use `scripts/spz_to_splat.py` to convert Niantic `.spz` files, and `scripts/ply_to_point_cloud.py`
-to convert big-endian PLY point clouds.
+Use `scripts/spz_to_splat.py` to convert Niantic `.spz` files.
 
-Layouts are described here. All multi-byte values are little-endian.
+Layouts are described here. Multi-byte values in `.splat` files are little-endian; PLY files may use
+either byte order.
 
 ## `.splat`
 
@@ -58,7 +58,7 @@ Property                     | Meaning
 `rot_0` .. `rot_3`           | Quaternion w, x, y, z (not necessarily normalised)
 
 Other properties (normals, `f_rest_*` higher order coefficients, etc) are ignored. Properties may
-be of any PLY scalar type, in any order. ASCII and big-endian PLY, and list properties in or
+be of any PLY scalar type, in any order. ASCII PLY, and list properties in or
 before the `vertex` element, are not supported. The presence of any of the gaussian-specific
 properties above selects gaussian decoding and requires the complete set; a partial set is
 rejected rather than interpreted as a point cloud. An incomplete RGB set is also rejected even

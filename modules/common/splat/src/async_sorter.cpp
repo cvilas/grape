@@ -6,8 +6,6 @@
 
 #include <utility>
 
-#include "grape/splat/depth_sort.h"
-
 namespace grape::splat {
 
 //-------------------------------------------------------------------------------------------------
@@ -28,9 +26,17 @@ void AsyncSorter::request(const Mat4& view) {
 }
 
 //-------------------------------------------------------------------------------------------------
-auto AsyncSorter::take() -> std::optional<std::vector<std::uint32_t>> {
+auto AsyncSorter::hasResult() const -> bool {
   const auto lock = std::scoped_lock(shared_->mutex);
-  return std::exchange(shared_->result, std::nullopt);
+  return shared_->has_result;
+}
+
+//-------------------------------------------------------------------------------------------------
+void AsyncSorter::take(const std::function<void(std::span<const std::uint32_t>)>& use) {
+  const auto lock = std::scoped_lock(shared_->mutex);
+  if (std::exchange(shared_->has_result, false)) {
+    use(shared_->result);
+  }
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -44,10 +50,12 @@ void AsyncSorter::run(const std::stop_token& stop) {
       }
       view = std::exchange(shared_->pending, std::nullopt).value_or(Mat4{});
     }
-    auto order = sortBackToFront(*positions_, view);
+    working_ = sorter_.sort(*positions_, view, std::move(working_));
     {
+      // Publish by swapping, so both vectors keep their capacity for the next sort
       const auto lock = std::scoped_lock(shared_->mutex);
-      shared_->result = std::move(order);
+      std::swap(working_, shared_->result);
+      shared_->has_result = true;
     }
     if (on_result_) {
       on_result_();
