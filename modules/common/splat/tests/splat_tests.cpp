@@ -60,9 +60,9 @@ TEST_CASE("Covariance follows splat rotation", "[splat]") {
 TEST_CASE("Scene bounds ignore far outliers", "[splat]") {
   auto positions = std::vector<Vec3>{};
   for (auto i = -10; i <= 10; ++i) {
-    positions.push_back(Vec3{ static_cast<float>(i) * 0.1F, 5.F, 0.F });
+    positions.emplace_back(static_cast<float>(i) * 0.1F, 5.F, 0.F);
   }
-  positions.push_back(Vec3{ 1000.F, 5.F, 0.F });
+  positions.emplace_back(1000.F, 5.F, 0.F);
   const auto bounds = grape::splat::computeBounds(positions, 0.9F);
   CHECK(bounds.center(0) == Approx(0.05F).margin(0.06));
   CHECK(bounds.center(1) == Approx(5.F));

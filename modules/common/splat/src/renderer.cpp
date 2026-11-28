@@ -218,6 +218,7 @@ Renderer::Renderer(SDL_Window* window, AsyncSorter::ResultCallback&& on_sort_res
   }
   depth_format_ = SDL_GPUTextureSupportsFormat(device_.get(), SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
                                                SDL_GPU_TEXTURETYPE_2D,
+                                               // NOLINTNEXTLINE(bugprone-signed-bitwise)
                                                SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET) ?
                       SDL_GPU_TEXTUREFORMAT_D32_FLOAT :
                       SDL_GPU_TEXTUREFORMAT_D24_UNORM;
@@ -327,6 +328,7 @@ void Renderer::render(const ExaminerCamera& camera, bool view_changed) {
   if (is_point_cloud_) {
     // One vertex per point, in any order
     SDL_BindGPUGraphicsPipeline(pass, point_pipeline_.get());
+    // NOLINTNEXTLINE(misc-const-correctness) - SDL requires a mutable SDL_GPUBuffer pointer
     auto* const buffer = splat_buffer_.get();
     SDL_BindGPUVertexStorageBuffers(pass, 0, &buffer, 1);
     SDL_DrawGPUPrimitives(pass, num_splats_, 1, 0, 0);

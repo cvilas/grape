@@ -77,10 +77,10 @@ TEST_CASE("Large scenes sort the same as small ones, with reused memory", "[dept
     order = sorter.sort(positions, {}, std::move(order));
     REQUIRE(order.size() == positions.size());
     // Farthest first, and within equal depth, in index order
-    CHECK(std::ranges::is_sorted(order, [&](std::uint32_t a, std::uint32_t b) {
-      const auto da = positions.at(a)(2);
-      const auto db = positions.at(b)(2);
-      return (da < db) or (not(db < da) and a < b);
+    CHECK(std::ranges::is_sorted(order, [&](std::uint32_t ia, std::uint32_t ib) {
+      const auto da = positions.at(ia)(2);
+      const auto db = positions.at(ib)(2);
+      return (da < db) or (not(db < da) and ia < ib);
     }));
   }
 }

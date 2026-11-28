@@ -122,10 +122,46 @@ TEST_CASE("PLY decoder reads 3DGS training output", "[file_io]") {
     append(data, std::uint8_t{ 42 });
   };
   // x, y, z, nx, ny, nz, f_dc_0..2, f_rest_0, opacity, scale_0..2, rot_0..3 (w x y z, unnormalised)
-  write_vertex({ 1.F, 2.F, 3.F, 0.F, 0.F, 0.F, 0.F, 1.77F, -1.77F, 9.F, 0.F, 0.F, -1.F, 1.F, 2.F,
-                 0.F, 0.F, 0.F });
-  write_vertex({ -1.F, 0.F, 0.F, 0.F, 0.F, 0.F, 0.F, 0.F, 0.F, 0.F, 10.F, -2.F, -2.F, -2.F, 0.F,
-                 0.F, 0.F, 3.F });
+  write_vertex({
+      1.F,
+      2.F,
+      3.F,
+      0.F,
+      0.F,
+      0.F,
+      0.F,
+      1.77F,
+      -1.77F,
+      9.F,
+      0.F,
+      0.F,
+      -1.F,
+      1.F,
+      2.F,
+      0.F,
+      0.F,
+      0.F,
+  });
+  write_vertex({
+      -1.F,
+      0.F,
+      0.F,
+      0.F,
+      0.F,
+      0.F,
+      0.F,
+      0.F,
+      0.F,
+      0.F,
+      10.F,
+      -2.F,
+      -2.F,
+      -2.F,
+      0.F,
+      0.F,
+      0.F,
+      3.F,
+  });
 
   const auto decoded = grape::splat::decodePly(data);
   REQUIRE(decoded.has_value());
