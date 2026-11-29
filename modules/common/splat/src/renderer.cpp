@@ -259,7 +259,7 @@ void Renderer::setScene(std::span<const Splat> splats,
 }
 
 //-------------------------------------------------------------------------------------------------
-void Renderer::render(const ExaminerCamera& camera, bool view_changed) {
+auto Renderer::render(const ExaminerCamera& camera, bool view_changed) -> bool {
   // Ask for a re-sort when the view changes, and collect the result when it is ready. Until then,
   // keep drawing with the previous order. It is slightly stale during fast motion, but the error
   // is rarely visible.
@@ -270,7 +270,7 @@ void Renderer::render(const ExaminerCamera& camera, bool view_changed) {
   }
   const auto has_new_order = (sorter_ != nullptr) and sorter_->hasResult();
   if (not view_changed and not has_new_order) {
-    return;
+    return false;
   }
 
   auto* cmd = gpu::acquireCommandBuffer(device_.get());
@@ -294,7 +294,7 @@ void Renderer::render(const ExaminerCamera& camera, bool view_changed) {
   if (swapchain == nullptr) {
     // Window is minimised or otherwise not presentable. Still submit any pending uploads.
     std::ignore = SDL_SubmitGPUCommandBuffer(cmd);
-    return;
+    return false;
   }
 
   // Everything the vertex shaders need to know about the camera
@@ -343,6 +343,7 @@ void Renderer::render(const ExaminerCamera& camera, bool view_changed) {
   }
   SDL_EndGPURenderPass(pass);
   gpu::submit(cmd);
+  return true;
 }
 
 }  // namespace grape::splat

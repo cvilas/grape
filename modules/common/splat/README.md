@@ -43,6 +43,7 @@ Scroll wheel                                                    | Dolly
 `V`                                                             | View all
 `H`                                                             | Go to home view
 `Shift` + `H`                                                   | Set home view to the current view
+`F`                                                             | Toggle rendered-frame rate reporting in the window title
 
 View all frames the median distance from the median position, not the entire cloud; use dolly to
 see more of a widely distributed scene.
