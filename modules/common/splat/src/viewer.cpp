@@ -68,6 +68,8 @@ struct Viewer::Impl {
   void onMouseMotion(const SDL_MouseMotionEvent& event);
   void onKey(const SDL_KeyboardEvent& event);
   void render();
+  void toggleFps();
+  void reportFrame(std::chrono::steady_clock::time_point now);
   void updateSpin(double dt);
   [[nodiscard]] auto isSpinning() const -> bool;
   [[nodiscard]] auto isIdle() const -> bool;
@@ -85,6 +87,7 @@ struct Viewer::Impl {
   static constexpr auto PICK_RADIUS_PX = 5.F;
   static constexpr auto PICK_MIN_ALPHA = std::uint8_t{ 32 };
   static constexpr auto UNPICKABLE = -1.F;
+  static constexpr auto FPS_SAMPLE_INTERVAL = std::chrono::milliseconds(500);
 
   Config config;
   gpu::SdlVideo sdl_video;
@@ -107,6 +110,9 @@ struct Viewer::Impl {
   DragMode drag{ DragMode::None };
   std::chrono::steady_clock::time_point last_motion_time;
   std::chrono::steady_clock::time_point last_frame_time{ std::chrono::steady_clock::now() };
+  std::chrono::steady_clock::time_point fps_sample_start;
+  std::uint32_t fps_frame_count{ 0 };
+  bool show_fps{ false };
   Vec3 spin_axis;
   float spin_rate{ 0.F };  // rad/s. Zero when not spinning
 };
@@ -241,7 +247,9 @@ void Viewer::Impl::handleEvent(const SDL_Event& event) {
     return;
   }
   // Pointer motion without a drag changes nothing on screen. Other input may.
-  dirty = dirty or (event.type != SDL_EVENT_MOUSE_MOTION) or (drag != DragMode::None);
+  const auto is_fps_toggle = (event.type == SDL_EVENT_KEY_DOWN) and (event.key.key == SDLK_F);
+  dirty = dirty or (event.type != SDL_EVENT_MOUSE_MOTION and not is_fps_toggle) or
+          (drag != DragMode::None);
   switch (event.type) {
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -346,9 +354,44 @@ void Viewer::Impl::onKey(const SDL_KeyboardEvent& event) {
         camera = home;
       }
       break;
+    case SDLK_F:
+      if (not event.repeat) {
+        toggleFps();
+      }
+      break;
     default:
       break;
   }
+}
+
+//-------------------------------------------------------------------------------------------------
+void Viewer::Impl::toggleFps() {
+  show_fps = not show_fps;
+  fps_frame_count = 0;
+  fps_sample_start = {};
+  const auto title = show_fps ? std::format("{} | FPS: --", config.title) : config.title;
+  if (not SDL_SetWindowTitle(window.get(), title.c_str())) {
+    panic(std::format("SDL_SetWindowTitle: {}", SDL_GetError()));
+  }
+}
+
+//-------------------------------------------------------------------------------------------------
+void Viewer::Impl::reportFrame(std::chrono::steady_clock::time_point now) {
+  if (fps_frame_count == 0U) {
+    fps_sample_start = now;
+  }
+  ++fps_frame_count;
+  const auto elapsed = now - fps_sample_start;
+  if (elapsed < FPS_SAMPLE_INTERVAL) {
+    return;
+  }
+  const auto seconds = std::chrono::duration<double>(elapsed).count();
+  const auto fps = static_cast<double>(fps_frame_count) / seconds;
+  if (not SDL_SetWindowTitle(window.get(),
+                             std::format("{} | FPS: {:.1f}", config.title, fps).c_str())) {
+    panic(std::format("SDL_SetWindowTitle: {}", SDL_GetError()));
+  }
+  fps_frame_count = 0;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -377,7 +420,10 @@ void Viewer::Impl::render() {
   const auto now = std::chrono::steady_clock::now();
   updateSpin(std::chrono::duration<double>(now - last_frame_time).count());
   last_frame_time = now;
-  renderer->render(camera, std::exchange(dirty, false) or isSpinning());
+  const auto rendered = renderer->render(camera, std::exchange(dirty, false) or isSpinning());
+  if (show_fps and rendered) {
+    reportFrame(now);
+  }
 }
 
 //=================================================================================================

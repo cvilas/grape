@@ -40,7 +40,8 @@ public:
   /// display refresh when it draws.
   /// @param camera The view
   /// @param view_changed true if the camera or window changed since the last call
-  void render(const ExaminerCamera& camera, bool view_changed);
+  /// @return true if a frame was submitted for presentation
+  [[nodiscard]] auto render(const ExaminerCamera& camera, bool view_changed) -> bool;
 
   ~Renderer();
   Renderer(const Renderer&) = delete;

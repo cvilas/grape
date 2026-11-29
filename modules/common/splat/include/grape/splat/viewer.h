@@ -29,6 +29,7 @@ namespace grape::splat {
 /// - V                             : view all
 /// - H                             : go to home view
 /// - Shift + H                     : set home view to current view
+/// - F                             : toggle FPS reporting
 class Viewer {
 public:
   struct Config {
