@@ -16,27 +16,25 @@
 - [x] [Linalg](../modules/linalg/README.md)
 - [ ] [Drake](../modules/experimental/drake/README.md)
 - [ ] [AHRS](../modules/experimental/ahrs/README.md)
-- [ ] Audio support for [camera](../modules/camera/README.md)
+- [ ] Filters
+  - [ ] signal processor [concept](https://concepts.godbolt.org/z/PjGb466cr)
+  - [ ] Delay line
+  - [ ] Low pass, high pass and notch filters
+  - [ ] Differentiator
+  - [ ] Integrator
 - [ ] Scenegraph
-  - [ ] Clean up experimental implementation in scratch/scenegraph/copilot
+  - [ ] Clean up [poc](https://github.com/cvilas/scratch/tree/master/scenegraph/copilot)
   - [ ] Build scenegraph using data-oriented design
   - [ ] Extend to support asset loading using assimp
   - [ ] Design a text-based scenegraph description format using our scripting engine
-  - [x] Interactive point cloud viewer
+  - [x] Support point clouds and Gaussian splats
 - [ ] Advanced serialisation
-  - [ ] Auto serdes using reflection and [variadic structured bindings](https://github.com/cvilas/scratch/blob/master/variadic_bindings.cpp)
+  - [ ] Compile-time schema generation and ser-deser validation
   - [ ] Cross language [binding](https://godbolt.org/z/bYPcjMd9q) to functions for scripting
   - [ ] Plotting serialised topic data directly as `grape_plot --topics="/some/topic/name","/another/topic/name"`
 - [ ] [Realtime control loop monitoring](../modules/probe/monitor/README.md)
+- [ ] Audio support for [camera](../modules/camera/README.md)
 - [ ] Integrate LLVM realtime sanitizer
-- [ ] DSP functions
-  - [ ] Implement signal processor [concept](https://concepts.godbolt.org/z/PjGb466cr)
-  - [ ] Delay line
-  - [ ] Butterworth LPF
-  - [ ] Exponential LPF
-  - [ ] Differentiator
-  - [ ] Integrator
-  - [ ] Velocity observer
 - [ ] CANOpen
 - [ ] Low latency telemetry and remote control
 - [ ] [CI jobs](../.github/workflows/README.md)
