@@ -5,8 +5,11 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
+
+#include <SDL3/SDL_events.h>
 
 #include "grape/utils/attributes.h"
 
@@ -26,6 +29,7 @@ enum class AxisId : std::uint8_t;
 /// - F             : toggle FPS counter
 class Window {
 public:
+  using EventHandler = std::function<void(const SDL_Event&)>;
   static constexpr int DEFAULT_WIDTH = 800;
   static constexpr int DEFAULT_HEIGHT = 600;
 
@@ -52,6 +56,9 @@ public:
   /// Process events.
   /// @return False when the window has been closed.
   [[nodiscard]] auto processEvents() -> bool;
+
+  /// Route polled SDL events to another SDL UI in the same process.
+  void setEventHandler(EventHandler handler);
 
   /// Render one frame into the window.
   void render();

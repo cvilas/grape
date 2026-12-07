@@ -70,6 +70,7 @@ public:
   [[nodiscard]] auto set(std::string_view name, double value) -> probe::Controller::Error;
   [[nodiscard]] auto state() const noexcept -> State;
   [[nodiscard]] auto droppedSnapshots() const noexcept -> std::uint64_t;
+  [[nodiscard]] auto signals() const noexcept -> std::span<const probe::Signal>;
   /// After the thread has stopped, clear and rethrow its error, if any.
   void rethrowError();
 

@@ -235,6 +235,7 @@ struct Window::Impl {
   TTFFontPtr title_font{ nullptr, TTF_CloseFont };
   SDL_WindowID window_id = 0;
   std::atomic<bool> open = true;
+  Window::EventHandler event_handler;
 
   static constexpr std::size_t MAX_TRACES = 64;
   std::array<std::unique_ptr<Trace>, MAX_TRACES> traces;
@@ -1222,6 +1223,9 @@ void Window::Impl::onMouseWheel(const SDL_MouseWheelEvent& ev) {
 auto Window::processEvents() -> bool {
   SDL_Event event;
   while (SDL_PollEvent(&event)) {
+    if (impl_->event_handler) {
+      impl_->event_handler(event);
+    }
     switch (event.type) {
       case SDL_EVENT_QUIT:
         impl_->open = false;
@@ -1230,36 +1234,47 @@ auto Window::processEvents() -> bool {
       case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
         if (event.window.windowID == impl_->window_id) {
           impl_->open = false;
+        } else {
+          continue;
         }
         break;
 
       case SDL_EVENT_WINDOW_RESIZED:
         if (event.window.windowID == impl_->window_id) {
           impl_->recalcLayout();
+        } else {
+          continue;
         }
         break;
 
       case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        impl_->onMouseButtonDown(event.button);
+        if (event.button.windowID == impl_->window_id) {
+          impl_->onMouseButtonDown(event.button);
+        }
         break;
 
       case SDL_EVENT_MOUSE_MOTION:
-        impl_->onMouseMotion(event.motion);
+        if (event.motion.windowID == impl_->window_id) {
+          impl_->onMouseMotion(event.motion);
+        }
         break;
 
       case SDL_EVENT_MOUSE_BUTTON_UP:
-        if (event.button.button == SDL_BUTTON_LEFT) {
+        if (event.button.windowID == impl_->window_id &&
+            event.button.button == SDL_BUTTON_LEFT) {
           impl_->legend.dragging = false;
           impl_->y_pan_dragging = false;
         }
         break;
 
       case SDL_EVENT_MOUSE_WHEEL:
-        impl_->onMouseWheel(event.wheel);
+        if (event.wheel.windowID == impl_->window_id) {
+          impl_->onMouseWheel(event.wheel);
+        }
         break;
 
       case SDL_EVENT_KEY_DOWN:
-        if (event.key.key == SDLK_F) {
+        if (event.key.windowID == impl_->window_id && event.key.key == SDLK_F) {
           impl_->fps.show = !impl_->fps.show;
         }
         break;
@@ -1269,6 +1284,11 @@ auto Window::processEvents() -> bool {
     }
   }
   return impl_->open;
+}
+
+//-------------------------------------------------------------------------------------------------
+void Window::setEventHandler(EventHandler handler) {
+  impl_->event_handler = std::move(handler);
 }
 
 //-------------------------------------------------------------------------------------------------

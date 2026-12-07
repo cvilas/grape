@@ -38,6 +38,7 @@ Runner::Runner(ControlProgram& program, const Config& config, probe::Controller:
   auto pins = probe::PinConfig{};
   pins.pin("time", elapsed_seconds_, probe::Signal::Role::Timestamp);
   program_.pin(pins);
+  std::ignore = pins.sort();
   signals_ = pins.signals();
   for (auto it = signals_.begin(); it != signals_.end(); ++it) {
     if (it->name.str().empty() || it->num_elements == 0 ||
@@ -152,6 +153,10 @@ auto Runner::state() const noexcept -> State {
 
 auto Runner::droppedSnapshots() const noexcept -> std::uint64_t {
   return dropped_snapshots_.load(std::memory_order_relaxed);
+}
+
+auto Runner::signals() const noexcept -> std::span<const probe::Signal> {
+  return signals_;
 }
 
 void Runner::rethrowError() {
