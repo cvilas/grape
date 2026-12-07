@@ -1,5 +1,7 @@
 # Roadmap
 
+See [Architecture](03_architecture.md) for how these fit together.
+
 ## Libraries
 
 - [x] [Console IO](../modules/common/conio/README.md)
@@ -22,12 +24,17 @@
   - [ ] Low pass, high pass and notch filters
   - [ ] Differentiator
   - [ ] Integrator
-- [ ] Scenegraph
+- [ ] Scenegraph ([plan](../modules/experimental/scene/PLAN.md))
   - [ ] Clean up [poc](https://github.com/cvilas/scratch/tree/master/scenegraph/copilot)
   - [ ] Build scenegraph using data-oriented design
   - [ ] Extend to support asset loading using assimp
   - [ ] Design a text-based scenegraph description format using our scripting engine
   - [x] Support point clouds and Gaussian splats
+- [ ] Robot model: kinematic trees, Jacobians, inverse kinematics, rigid body dynamics
+- [ ] Control loop framework: periodic realtime task with probe monitoring and tuning
+- [ ] Device interfaces: concepts with hardware and simulated implementations
+- [ ] Trajectory generation: joint, Cartesian and SE(3) setpoint sources
+- [ ] Simulator: dynamics-driven simulated devices on a simulation clock
 - [ ] Advanced serialisation
   - [ ] Compile-time schema generation and ser-deser validation
   - [ ] Cross language [binding](https://godbolt.org/z/bYPcjMd9q) to functions for scripting
