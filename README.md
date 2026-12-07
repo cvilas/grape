@@ -28,4 +28,5 @@ Selected features:
 
 - [Installation](docs/01_install.md)
 - [Roadmap](docs/02_roadmap.md)
+- [Architecture](docs/03_architecture.md)
 - [Developer's Guide](https://github.com/cvilas/guidance/blob/main/process/developer_guide.md)
