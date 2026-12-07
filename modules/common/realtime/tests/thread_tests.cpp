@@ -33,4 +33,17 @@ TEST_CASE("Stopping a thread interrupts its periodic wait", "[Thread]") {
   REQUIRE(stop_duration < MAX_STOP_DURATION);
 }
 
+TEST_CASE("A completed process runs teardown without waiting for the next period", "[Thread]") {
+  using namespace std::chrono_literals;
+  auto teardown_finished = std::binary_semaphore{ 0 };
+  auto config = grape::realtime::Thread::Config{};
+  config.setup = [] { return true; };
+  config.process = [] { return false; };
+  config.teardown = [&teardown_finished] { teardown_finished.release(); };
+  config.interval = 5s;
+  auto thread = grape::realtime::Thread{ std::move(config) };
+  thread.start();
+  REQUIRE(teardown_finished.try_acquire_for(2s));
+}
+
 }  // namespace

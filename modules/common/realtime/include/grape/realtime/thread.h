@@ -124,6 +124,9 @@ inline void Thread::threadFunction(const std::stop_token& stop_token) noexcept {
     auto wakeup_tp = ProcessClock::now();
     while (continue_process and not stop_token.stop_requested()) {
       continue_process = config_.process();
+      if (not continue_process or stop_token.stop_requested()) {
+        break;
+      }
       const auto now_tp = ProcessClock::now();
       const auto dt = now_tp - wakeup_tp;
       wakeup_tp = (dt > config_.interval) ? now_tp : (wakeup_tp + config_.interval);
