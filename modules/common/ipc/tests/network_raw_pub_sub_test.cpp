@@ -3,6 +3,7 @@
 //=================================================================================================
 
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <format>
 #include <random>
@@ -57,13 +58,13 @@ TEST_CASE("Basic pub-sub in network scope works", "[ipc]") {
   const auto qos = grape::ipc::QoS::BestEffort;
 
   // create pub/sub
-  auto matched_sub_id = 0UL;
+  auto matched_sub_id = std::atomic_uint64_t{ 0 };
   const auto pub_match_cb = [&matched_sub_id](const grape::ipc::Match& match) -> void {
     matched_sub_id = match.remote_entity.id;
   };
   const auto publisher = grape::ipc::RawPublisher(topic, pub_match_cb);
 
-  auto matched_pub_id = 0UL;
+  auto matched_pub_id = std::atomic_uint64_t{ 0 };
   const auto sub_match_cb = [&matched_pub_id](const grape::ipc::Match& match) -> void {
     matched_pub_id = match.remote_entity.id;
   };

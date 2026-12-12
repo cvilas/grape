@@ -1,0 +1,2 @@
+# eCAL shared-memory sync uses process-shared mutexes mapped at distinct addresses, invisible to TSan
+race:eCAL::CMemoryFile::
