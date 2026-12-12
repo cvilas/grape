@@ -2,6 +2,13 @@
 // Copyright (C) 2018 GRAPE Contributors
 //=================================================================================================
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <thread>
+#include <vector>
+
 #include "catch2/catch_test_macros.hpp"
 #include "grape/fifo_buffer.h"
 
@@ -65,6 +72,71 @@ TEST_CASE("Attempt to read from an empty buffer should fail", "[FIFOBuffer]") {
     // Attempting to read from an empty buffer
   }));
   REQUIRE(buffer.count() == 0);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Concurrent FIFO producers and consumer preserve every frame", "[FIFOBuffer]") {
+  static constexpr auto NUM_PRODUCERS = 4UZ;
+  static constexpr auto ITEMS_PER_PRODUCER = 2'000UZ;
+  static constexpr auto NUM_ITEMS = NUM_PRODUCERS * ITEMS_PER_PRODUCER;
+  static constexpr auto TIMEOUT = std::chrono::seconds{ 5 };
+  static constexpr auto CONFIG =
+      grape::FIFOBuffer::Config{ .frame_length = sizeof(std::size_t), .num_frames = 7U };
+
+  grape::FIFOBuffer buffer(CONFIG);
+  const auto deadline = std::chrono::steady_clock::now() + TIMEOUT;
+  auto timed_out = std::atomic_bool{ false };
+  auto producers_done = std::atomic_size_t{ 0 };
+  auto workers = std::vector<std::jthread>{};
+  workers.reserve(NUM_PRODUCERS);
+  for (auto producer = 0UZ; producer < NUM_PRODUCERS; ++producer) {
+    workers.emplace_back([&, producer] {
+      for (auto item = 0UZ; item < ITEMS_PER_PRODUCER; ++item) {
+        const auto value = (producer * ITEMS_PER_PRODUCER) + item;
+        while (not buffer.visitToWrite([value](std::span<std::byte> frame) {
+          std::memcpy(frame.data(), &value, frame.size());
+        })) {
+          if (timed_out.load(std::memory_order_relaxed) ||
+              (std::chrono::steady_clock::now() >= deadline)) {
+            timed_out.store(true, std::memory_order_release);
+            return;
+          }
+          std::this_thread::yield();
+        }
+      }
+      producers_done.fetch_add(1, std::memory_order_release);
+    });
+  }
+
+  auto seen = std::vector<bool>(NUM_ITEMS);
+  auto count = 0UZ;
+  auto valid = true;
+  while ((count < NUM_ITEMS) || (producers_done.load(std::memory_order_acquire) != NUM_PRODUCERS)) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      timed_out.store(true, std::memory_order_release);
+      break;
+    }
+    const auto read = buffer.visitToRead([&](std::span<const std::byte> frame) {
+      std::size_t value{};
+      std::memcpy(&value, frame.data(), frame.size());
+      ++count;
+      if (value >= NUM_ITEMS || seen.at(value)) {
+        valid = false;
+        return;
+      }
+      seen.at(value) = true;
+    });
+    if (not read) {
+      std::this_thread::yield();
+    }
+  }
+  workers.clear();
+
+  REQUIRE_FALSE(timed_out.load(std::memory_order_acquire));
+  REQUIRE(count == NUM_ITEMS);
+  REQUIRE(valid);
+  REQUIRE(buffer.count() == 0);
+  REQUIRE(std::ranges::all_of(seen, [](const bool value) { return value; }));
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)

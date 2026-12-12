@@ -2,6 +2,7 @@
 // Copyright (C) 2024 GRAPE Contributors
 //=================================================================================================
 
+#include <limits>
 #include <type_traits>
 
 #include "catch2/catch_test_macros.hpp"
@@ -228,6 +229,62 @@ TEST_CASE("Serialise custom data structure", "[serdes]") {
   Point p2;
   REQUIRE(des.unpack(p2));
   REQUIRE(p2 == p1);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Reject truncated serialised values without modifying destinations", "[serdes]") {
+  auto encoded = OutStream{};
+  auto ser = Serialiser(encoded);
+  REQUIRE(ser.pack(std::string{ "payload" }));
+
+  for (auto length = 0UZ; length < encoded.size(); ++length) {
+    auto stream = InStream(encoded.data().first(length));
+    auto des = Deserialiser(stream);
+    auto destination = std::string{ "unchanged" };
+    REQUIRE_FALSE(des.unpack(destination));
+    REQUIRE(destination == "unchanged");
+  }
+
+  auto stream = InStream({});
+  auto des = Deserialiser(stream);
+  auto value = std::int32_t{ 42 };
+  REQUIRE_FALSE(des.unpack(value));
+  REQUIRE(value == 42);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Reject impossible serialised sizes", "[serdes]") {
+  auto encoded = OutStream{};
+  auto ser = Serialiser(encoded);
+  REQUIRE(ser.pack(std::numeric_limits<std::size_t>::max()));
+
+  auto stream = InStream(encoded.data());
+  auto des = Deserialiser(stream);
+  auto str = std::string{ "unchanged" };
+  REQUIRE_FALSE(des.unpack(str));
+  REQUIRE(str == "unchanged");
+
+  stream.reset();
+  auto vec = std::vector<std::int32_t>{ 42 };
+  REQUIRE_FALSE(des.unpack(vec));
+  REQUIRE(vec == std::vector<std::int32_t>{ 42 });
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Reject invalid variant index without advancing the stream", "[serdes]") {
+  auto encoded = OutStream{};
+  auto ser = Serialiser(encoded);
+  const auto invalid_index = sizeof(std::int32_t);
+  REQUIRE(ser.pack(invalid_index));
+
+  auto stream = InStream(encoded.data());
+  auto des = Deserialiser(stream);
+  auto value = std::variant<std::int32_t, std::string>{};
+  REQUIRE_FALSE(des.unpack(value));
+
+  auto index = 0UZ;
+  REQUIRE(des.unpack(index));
+  REQUIRE(index == invalid_index);
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)

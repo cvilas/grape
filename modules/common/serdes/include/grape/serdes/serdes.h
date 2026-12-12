@@ -6,7 +6,9 @@
 
 #include <array>
 #include <chrono>
+#include <new>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -142,7 +144,16 @@ public:
     if (not unpack(sz)) {
       return false;
     }
-    auto decoded = std::string(sz, '\0');
+    auto decoded = std::string{};
+    try {
+      decoded.resize(sz);
+    } catch (const std::bad_alloc&) {
+      stream_.rewind(sizeof(std::size_t));
+      return false;
+    } catch (const std::length_error&) {
+      stream_.rewind(sizeof(std::size_t));
+      return false;
+    }
     if (not unpack(std::span<char>{ decoded.data(), sz })) {
       stream_.rewind(sizeof(std::size_t));  // undo decoding size
       return false;
@@ -194,7 +205,16 @@ public:
     if (not unpack(sz)) {
       return false;
     }
-    auto decoded = std::vector<T>(sz);
+    auto decoded = std::vector<T>{};
+    try {
+      decoded.resize(sz);
+    } catch (const std::bad_alloc&) {
+      stream_.rewind(sizeof(std::size_t));
+      return false;
+    } catch (const std::length_error&) {
+      stream_.rewind(sizeof(std::size_t));
+      return false;
+    }
     if (not unpack(std::span<T>{ decoded.data(), sz })) {
       stream_.rewind(sizeof(std::size_t));  // undo decoding size
       return false;
@@ -216,6 +236,7 @@ public:
     }
 
     if (idx >= sizeof...(Types)) {
+      stream_.rewind(sizeof(std::size_t));
       return false;
     }
 
