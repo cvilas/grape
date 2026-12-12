@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.1.0](https://github.com/cvilas/grape/compare/v1.0.0...v1.1.0) (2026-12-12)
+
+
+### Features
+
+* **external:** updates lz4 ([309ef27](https://github.com/cvilas/grape/commit/309ef27ba1a2d404111d613b643d5eafa7509e0c))
+* **external:** updates SDL to v3.4.22 ([41da708](https://github.com/cvilas/grape/commit/41da7084b7e2d7958963078c2d393a5d910c0683))
+
+
+### Bug Fixes
+
+* **docs:** updates broken links ([1ed0223](https://github.com/cvilas/grape/commit/1ed0223eb9af052d464047cebf08158ba4322360))
+* **ipc:** resolve sanitizer test failures ([13ab981](https://github.com/cvilas/grape/commit/13ab981dac0430e5cd37ca5dc0aed542f842b024))
+* **splat:** implements fps reporting ([85780e3](https://github.com/cvilas/grape/commit/85780e3a139d6e77a45c4edcf55439a557b7a695))
+
 ## [1.0.0](https://github.com/cvilas/grape/compare/v0.15.0...v1.0.0) (2026-11-28)
 
 
