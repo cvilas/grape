@@ -1,0 +1,88 @@
+name: Specialist sanitizers
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: specialist-sanitizers
+  cancel-in-progress: true
+
+jobs:
+  run:
+    runs-on: ${{ matrix.runner }}
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ThreadSanitizer (x86_64)
+            runner: [self-hosted, X64]
+            preset: llvm-tsan
+            modules: all
+            command: check
+          - name: RealtimeSanitizer (x86_64)
+            runner: [self-hosted, X64]
+            preset: llvm-rtsan
+            modules: realtime
+            command: check
+          - name: SPMC stress (aarch64)
+            runner: [self-hosted, ARM64]
+            preset: llvm
+            modules: realtime
+            command: stress
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+          fetch-depth: 100
+
+      - name: Pull LFS files
+        run: git lfs pull
+
+      - name: Fetch history for versioning
+        run: git fetch --unshallow --tags || git fetch --depth=100 --tags
+
+      - name: Install system dependencies and utilities
+        run: |
+          chmod +x ./toolchains/install_base.sh
+          ./toolchains/install_base.sh
+
+      - name: Install CMake
+        run: |
+          chmod +x ./toolchains/install_cmake.sh
+          ./toolchains/install_cmake.sh
+
+      - name: Install LLVM/Clang toolchain
+        run: |
+          chmod +x ./toolchains/install_llvm.sh
+          ./toolchains/install_llvm.sh
+
+      - name: Configure
+        run: |
+          cmake --preset "${{ matrix.preset }}" \
+            -DBUILD_MODULES="${{ matrix.modules }}" \
+            -DENABLE_FORMATTER=OFF \
+            -DENABLE_LINTER=OFF
+
+      - name: Build tests
+        run: |
+          cmake --build "build/${{ matrix.preset }}" \
+            --target tests --parallel "$(nproc)"
+
+      - name: Run tests
+        env:
+          TSAN_OPTIONS: halt_on_error=1:history_size=7:second_deadlock_stack=1
+          RTSAN_OPTIONS: halt_on_error=1
+        run: |
+          if [ "${{ matrix.command }}" = "stress" ]; then
+            "./build/${{ matrix.preset }}/bin/grape_realtime_tests" "[stress]"
+          else
+            cmake --build "build/${{ matrix.preset }}" \
+              --target check --parallel "$(nproc)"
+          fi

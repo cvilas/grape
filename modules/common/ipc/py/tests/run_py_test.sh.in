@@ -44,5 +44,10 @@ echo "Found wheel: $(basename "${WHEEL_PATH}")"
 }
 
 echo "Running test..."
+SANITIZER_RUNTIME="@SANITIZER_RUNTIME@"
+if [[ -n "${SANITIZER_RUNTIME}" ]]; then
+    export LD_PRELOAD="${SANITIZER_RUNTIME}${LD_PRELOAD:+:${LD_PRELOAD}}"
+    export ASAN_OPTIONS="${ASAN_OPTIONS:+${ASAN_OPTIONS}:}detect_leaks=0"
+fi
 "${VENV_DIR}/bin/python" "${TEST_SCRIPT}"
 TEST_RESULT=$?

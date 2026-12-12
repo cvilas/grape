@@ -17,6 +17,7 @@
 #include <type_traits>
 
 #include "grape/exception.h"
+#include "grape/utils/attributes.h"
 
 namespace grape::realtime {
 
@@ -75,6 +76,16 @@ public:
   auto operator=(const Thread&&) -> Thread& = delete;
 
 private:
+#if defined(__clang__) && __has_feature(realtime_sanitizer)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wfunction-effects"
+#pragma clang diagnostic ignored "-Wperf-constraint-implies-noexcept"
+#endif
+  [[nodiscard]] auto invokeProcess() const GRAPE_NONBLOCKING -> bool;
+#if defined(__clang__) && __has_feature(realtime_sanitizer)
+#pragma clang diagnostic pop
+#endif
+
   void threadFunction(const std::stop_token& stop_token) noexcept;
 
   Config config_;
@@ -107,6 +118,19 @@ inline void Thread::stop() noexcept {
 }
 
 //-------------------------------------------------------------------------------------------------
+#if defined(__clang__) && __has_feature(realtime_sanitizer)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wfunction-effects"
+#pragma clang diagnostic ignored "-Wperf-constraint-implies-noexcept"
+#endif
+inline auto Thread::invokeProcess() const GRAPE_NONBLOCKING -> bool {
+  return config_.process();
+}
+#if defined(__clang__) && __has_feature(realtime_sanitizer)
+#pragma clang diagnostic pop
+#endif
+
+//-------------------------------------------------------------------------------------------------
 inline void Thread::threadFunction(const std::stop_token& stop_token) noexcept {
   try {
 #ifdef __linux__
@@ -123,7 +147,7 @@ inline void Thread::threadFunction(const std::stop_token& stop_token) noexcept {
     bool continue_process = true;
     auto wakeup_tp = ProcessClock::now();
     while (continue_process and not stop_token.stop_requested()) {
-      continue_process = config_.process();
+      continue_process = invokeProcess();
       const auto now_tp = ProcessClock::now();
       const auto dt = now_tp - wakeup_tp;
       wakeup_tp = (dt > config_.interval) ? now_tp : (wakeup_tp + config_.interval);

@@ -37,8 +37,23 @@ Versioning follows [Semantic Versioning](https://semver.org) driven by
 
 The `CHANGELOG.md` and the release-please files under [.github/release-please](../release-please) are used by the release automation. The manifest is maintained automatically by release-please — do not edit it by hand.
 
+## Sanitizer builds
+
+- `llvm-asan-ubsan` runs on every pull request and push to `main`.
+- `llvm-tsan`, `llvm-rtsan`, and the ARM64 SPMC torn-frame stress test run daily and can be
+  triggered manually from the *Specialist sanitizers* workflow.
+
+Run the same checks locally with:
+
+```bash
+cmake --preset llvm-asan-ubsan
+cmake --build build/llvm-asan-ubsan --target check
+cmake --preset llvm-tsan
+cmake --build build/llvm-tsan --target check
+cmake --preset llvm-rtsan
+cmake --build build/llvm-rtsan --target check
+```
+
 ## TODO
 
 - Add cross-builds (presets: `llvm-cross`, `gcc-cross`)
-- Add a few sanitizer builds
-- Separate [RTSan](https://clang.llvm.org/docs/RealtimeSanitizer.html) build on realtime module
