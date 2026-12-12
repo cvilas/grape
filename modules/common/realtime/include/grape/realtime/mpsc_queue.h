@@ -55,11 +55,14 @@ MPSCQueue<T>::MPSCQueue(std::size_t capacity) : items_((capacity > 0 ? capacity 
 //-------------------------------------------------------------------------------------------------
 template <typename T>
 auto MPSCQueue<T>::tryPush(T&& obj) -> bool {
-  const auto count = count_.fetch_add(1, std::memory_order_acquire);
   const auto capacity = items_.size();
+  auto count = count_.load(std::memory_order_relaxed);
+  while (count < capacity) {
+    if (count_.compare_exchange_weak(count, count + 1, std::memory_order_acquire)) {
+      break;
+    }
+  }
   if (count >= capacity) {
-    // back off, queue is full
-    count_.fetch_sub(1, std::memory_order_release);
     return false;
   }
 
@@ -81,9 +84,9 @@ inline auto MPSCQueue<T>::tryPop() -> std::optional<T> {
     return {};
   }
 
-  item.is_readable.clear(std::memory_order_release);
   std::optional<T> ret;
   ret.emplace(std::move(item.value));
+  item.is_readable.clear(std::memory_order_release);
 
   if (++tail_ >= items_.size()) {
     tail_ = 0;

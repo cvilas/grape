@@ -132,6 +132,7 @@ inline auto Thread::invokeProcess() const GRAPE_NONBLOCKING -> bool {
 
 //-------------------------------------------------------------------------------------------------
 inline void Thread::threadFunction(const std::stop_token& stop_token) noexcept {
+  bool setup_complete = false;
   try {
 #ifdef __linux__
     // for easy identification on tools like htop, set the name of the thread
@@ -143,6 +144,7 @@ inline void Thread::threadFunction(const std::stop_token& stop_token) noexcept {
     if (not config_.setup()) {
       return;
     }
+    setup_complete = true;
 
     bool continue_process = true;
     auto wakeup_tp = ProcessClock::now();
@@ -156,11 +158,17 @@ inline void Thread::threadFunction(const std::stop_token& stop_token) noexcept {
           lock, stop_token, wakeup_tp, [&stop_token] { return stop_token.stop_requested(); });
     }
 
-    config_.teardown();
   } catch (...) {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
     std::ignore = fprintf(stderr, "\nThread '%s' terminated", config_.name.c_str());
     grape::Exception::print();
+  }
+  if (setup_complete) {
+    try {
+      config_.teardown();
+    } catch (...) {
+      grape::Exception::print();
+    }
   }
 }
 }  // namespace grape::realtime

@@ -64,10 +64,13 @@ constexpr FIFOBuffer::FIFOBuffer(const Config& options)
 //-------------------------------------------------------------------------------------------------
 template <std::invocable<std::span<std::byte>> F>
 auto FIFOBuffer::visitToWrite(F&& func) -> bool {
-  const auto count = count_.fetch_add(1, std::memory_order_acquire);
+  auto count = count_.load(std::memory_order_relaxed);
+  while (count < config_.num_frames) {
+    if (count_.compare_exchange_weak(count, count + 1, std::memory_order_acquire)) {
+      break;
+    }
+  }
   if (count >= config_.num_frames) {
-    // back off, queue is full
-    count_.fetch_sub(1, std::memory_order_release);
     return false;
   }
 
@@ -95,10 +98,10 @@ auto FIFOBuffer::visitToRead(F&& func) -> bool {
   }
 
   // read frame
-  readability_flag.clear(std::memory_order_release);
   const auto frame_offset = tail_ * config_.frame_length;
   const auto frame_start = std::next(std::begin(buffer_), static_cast<std::int64_t>(frame_offset));
   std::forward<F>(func)(std::span{ frame_start, config_.frame_length });
+  readability_flag.clear(std::memory_order_release);
 
   if (++tail_ >= config_.num_frames) {
     tail_ = 0;
