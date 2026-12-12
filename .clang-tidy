@@ -36,8 +36,7 @@ Checks: '-*,
         misc-*,
         -misc-include-cleaner,
         modernize-*,
-        -modernize-avoid-c-arrays,           # duplicates cppcoreguidelines-avoid-c-arrays,
-        -modernize-use-trailing-return-type, # TODO: temporarily disabled. Clang-tidy-21 bug,
+        -modernize-avoid-c-arrays,       # duplicates cppcoreguidelines-avoid-c-arrays,
         performance-*,
         -performance-move-const-arg,     # duplicates hicpp-move-const-arg,
         readability-*,
@@ -75,5 +74,6 @@ CheckOptions:
   - { key: readability-function-cognitive-complexity.Threshold,                     value: 40 }
   - { key: readability-function-cognitive-complexity.DescribeBasicIncrements,       value: 0 }
   - { key: readability-function-cognitive-complexity.IgnoreMacros,                  value: 1 }
+  - { key: modernize-use-trailing-return-type.TransformLambdas, value: none }
   - { key: misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic, value: 1} 
 ...

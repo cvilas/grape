@@ -171,8 +171,8 @@ struct RenderTargetGuard {
   }
   RenderTargetGuard(const RenderTargetGuard&) = delete;
   RenderTargetGuard(RenderTargetGuard&&) = delete;
-  RenderTargetGuard& operator=(const RenderTargetGuard&) = delete;
-  RenderTargetGuard& operator=(RenderTargetGuard&&) = delete;
+  auto operator=(const RenderTargetGuard&) -> RenderTargetGuard& = delete;
+  auto operator=(RenderTargetGuard&&) -> RenderTargetGuard& = delete;
   SDL_Renderer* rdr;
 };
 
@@ -449,17 +449,17 @@ void Window::Impl::updateView() {
 }
 
 //-------------------------------------------------------------------------------------------------
-float Window::Impl::dataToScreenX(double xd) const {
+auto Window::Impl::dataToScreenX(double xd) const -> float {
   return static_cast<float>(sx_offset + ((xd - x_view_min) * sx_scale));
 }
 
 //-------------------------------------------------------------------------------------------------
-float Window::Impl::dataToScreenY(double yd) const {
+auto Window::Impl::dataToScreenY(double yd) const -> float {
   return static_cast<float>(sy_offset + ((yd - view.vy_min) * sy_scale));
 }
 
 //-------------------------------------------------------------------------------------------------
-double Window::Impl::screenToDataY(float sy) const {
+auto Window::Impl::screenToDataY(float sy) const -> double {
   const double norm =
       1.0 - (static_cast<double>(sy - plot_area.y) / static_cast<double>(plot_area.h));
   return view.vy_min + (norm * (view.vy_max - view.vy_min));
@@ -1097,7 +1097,7 @@ auto Window::isLegendEnabled() const -> bool {
 }
 
 //-------------------------------------------------------------------------------------------------
-bool Window::isOpen() const {
+auto Window::isOpen() const -> bool {
   return impl_->open;
 }
 
