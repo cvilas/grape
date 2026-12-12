@@ -21,6 +21,47 @@
       "toolchainFile": "${sourceDir}/toolchains/toolchain_llvm.cmake"
     },
     {
+      "name": "llvm-asan-ubsan",
+      "inherits": "llvm",
+      "description": "Configure all modules with Clang AddressSanitizer and UndefinedBehaviorSanitizer",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ENABLE_ASAN": "ON",
+        "ENABLE_UBSAN": "ON",
+        "ENABLE_FORMATTER": "OFF",
+        "ENABLE_LINTER": "OFF",
+        "PACKAGE_SUFFIX": "${presetName}"
+      }
+    },
+    {
+      "name": "llvm-tsan",
+      "inherits": "llvm",
+      "description": "Configure all modules with Clang ThreadSanitizer",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ENABLE_TSAN": "ON",
+        "ENABLE_FORMATTER": "OFF",
+        "ENABLE_LINTER": "OFF",
+        "PACKAGE_SUFFIX": "${presetName}"
+      }
+    },
+    {
+      "name": "llvm-rtsan",
+      "inherits": "llvm",
+      "description": "Configure realtime modules with Clang RealtimeSanitizer",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "BUILD_MODULES": "realtime",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "ENABLE_RTSAN": "ON",
+        "ENABLE_FORMATTER": "OFF",
+        "ENABLE_LINTER": "OFF",
+        "PACKAGE_SUFFIX": "${presetName}"
+      }
+    },
+    {
       "name": "native",
       "inherits": "base",
       "description": "Configure all modules with native toolchain",      

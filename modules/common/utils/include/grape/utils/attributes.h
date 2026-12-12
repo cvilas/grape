@@ -5,6 +5,11 @@
 #pragma once
 
 #ifdef __clang__
+#if __has_feature(realtime_sanitizer)
+#define GRAPE_NONBLOCKING [[clang::nonblocking]]
+#else
+#define GRAPE_NONBLOCKING
+#endif
 #if __has_cpp_attribute(clang::lifetimebound)
 #define GRAPE_LIFETIMEBOUND [[clang::lifetimebound]]
 #else
@@ -12,6 +17,7 @@
 #endif
 #else
 #define GRAPE_LIFETIMEBOUND
+#define GRAPE_NONBLOCKING
 #endif
 
 /// Forces a function to be inlined regardless of the compiler's size heuristics. For small helpers
