@@ -2,7 +2,8 @@
 
 FROM ubuntu:latest
 
-ARG ARCH=x64 # CPU architecture (x64, arm64)
+# CPU architecture (x64, arm64)
+ARG ARCH=x64
 
 RUN apt-get update && \
     apt-get install -y curl sudo gosu git git-lfs libicu78 && \
@@ -12,7 +13,7 @@ RUN apt-get update && \
 WORKDIR /home/runner
 
 # Install GitHub Actions runner (update version as needed)
-ENV RUNNER_VERSION=2.336.0
+ENV RUNNER_VERSION=2.339.0
 ENV RUNNER_ARCH=${ARCH}
 ENV RUNNER_TARBALL=actions-runner-linux-${RUNNER_ARCH}-${RUNNER_VERSION}.tar.gz
 
