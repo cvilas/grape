@@ -34,6 +34,12 @@ Instructions to run a persistent, self-hosted GitHub Actions runner using Docker
 
 ## Setup instructions
 
+- Limit ASLR entropy on the host, which ThreadSanitizer needs (not settable from inside the container):
+  ```sh
+  echo 'vm.mmap_rnd_bits=28' | sudo tee /etc/sysctl.d/99-tsan.conf
+  sudo sysctl --system
+  ```
+
 - Build the Docker Image. From this `runner/` directory, run:
   ```sh
   # For X86_64 Linux
