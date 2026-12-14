@@ -75,6 +75,44 @@ TEST_CASE("Serialise arithmetic types", "[serdes]") {
 }
 
 //-------------------------------------------------------------------------------------------------
+struct Flagged {
+  bool flag{ false };
+  std::int32_t value{ 0 };
+  auto operator==(const Flagged&) const -> bool = default;
+};
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Serialise bool as a single byte", "[serdes]") {
+  auto ostream = OutStream();
+  auto ser = Serialiser(ostream);
+
+  const auto flagged = Flagged{ .flag = false, .value = -42 };
+  const auto flags = std::array<bool, 3>{ true, false, true };
+  REQUIRE(ser.pack(false));
+  REQUIRE(ser.pack(true));
+  REQUIRE(ser.pack(flagged));
+  REQUIRE(ser.pack(flags));
+  REQUIRE(ostream.size() == 2 + (1 + sizeof(std::int32_t)) + flags.size());
+
+  auto istream = InStream(ostream.data());
+  auto des = Deserialiser(istream);
+
+  auto false_value = true;
+  auto true_value = false;
+  auto flagged_value = Flagged{ .flag = true, .value = 0 };
+  auto flags_value = std::array<bool, 3>{};
+  REQUIRE(des.unpack(false_value));
+  REQUIRE(des.unpack(true_value));
+  REQUIRE(des.unpack(flagged_value));
+  REQUIRE(des.unpack(flags_value));
+
+  REQUIRE_FALSE(false_value);
+  REQUIRE(true_value);
+  REQUIRE(flagged_value == flagged);
+  REQUIRE(flags_value == flags);
+}
+
+//-------------------------------------------------------------------------------------------------
 TEST_CASE("Serialise string", "[serdes]") {
   auto ostream = OutStream();
   auto ser = Serialiser(ostream);

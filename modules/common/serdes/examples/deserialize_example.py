@@ -62,8 +62,9 @@ class Deserialiser:
     def read_char(self):
         return chr(self.read_byte())
 
+    # Sizes are std::size_t, which serdes encodes as 8 bytes
     def read_string(self):
-        length = self.read_uint32()
+        length = self.read_uint64()
         string = self.stream.read_bytes(length).decode('utf-8')
         return string
     
@@ -73,7 +74,7 @@ class Deserialiser:
         
     # For decoding source arrays that were variable length (eg: std::vector) 
     def read_variable_length_sequence(self, element_reader):
-        length = self.read_uint32() 
+        length = self.read_uint64()
         return [element_reader() for _ in range(length)]
 
 # Define the State class for deserialized data

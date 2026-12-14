@@ -56,12 +56,12 @@ public:
   }
 
   [[nodiscard]] constexpr auto pack(const std::string& value) -> bool {
-    return packWithSize(std::span<const char>{ value.c_str(), value.size() });
+    return packWithSize(std::span<const char>(value.c_str(), value.size()));
   }
 
   template <PrimitiveValueType T>
   [[nodiscard]] constexpr auto pack(const T& value) -> bool {
-    return pack(std::span<const T>{ &value, 1U });
+    return pack(std::span<const T>(&value, 1U));
   }
 
   template <typename T>
@@ -83,12 +83,12 @@ public:
 
   template <PrimitiveValueType T>
   [[nodiscard]] constexpr auto pack(const std::vector<T>& data) -> bool {
-    return packWithSize(std::span<const T>{ data.data(), data.size() });
+    return packWithSize(std::span<const T>(data.data(), data.size()));
   }
 
   template <PrimitiveValueType T, std::size_t N>
   [[nodiscard]] constexpr auto pack(const std::array<T, N>& data) -> bool {
-    return pack(std::span<const T>{ data.data(), data.size() });
+    return pack(std::span<const T>(data.data(), data.size()));
   }
 
   template <typename... Types>
@@ -154,7 +154,7 @@ public:
       stream_.rewind(sizeof(std::size_t));
       return false;
     }
-    if (not unpack(std::span<char>{ decoded.data(), sz })) {
+    if (not unpack(std::span<char>(decoded.data(), sz))) {
       stream_.rewind(sizeof(std::size_t));  // undo decoding size
       return false;
     }
@@ -164,7 +164,7 @@ public:
 
   template <PrimitiveValueType T>
   [[nodiscard]] constexpr auto unpack(T& value) -> bool {
-    return unpack(std::span<T>{ &value, 1U });
+    return unpack(std::span<T>(&value, 1U));
   }
 
   template <typename T>
@@ -215,7 +215,7 @@ public:
       stream_.rewind(sizeof(std::size_t));
       return false;
     }
-    if (not unpack(std::span<T>{ decoded.data(), sz })) {
+    if (not unpack(std::span<T>(decoded.data(), sz))) {
       stream_.rewind(sizeof(std::size_t));  // undo decoding size
       return false;
     }
@@ -225,7 +225,7 @@ public:
 
   template <PrimitiveValueType T, std::size_t N>
   [[nodiscard]] constexpr auto unpack(std::array<T, N>& data) -> bool {
-    return unpack(std::span<T>{ data.data(), data.size() });
+    return unpack(std::span<T>(data.data(), data.size()));
   }
 
   template <typename... Types>
