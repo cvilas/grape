@@ -35,7 +35,15 @@ public:
   }
 
   void write(const Record& rec) override {
-    fstream_ << F::format(rec) << '\n' << std::flush;
+    auto line = F::format(rec);
+    line += '\n';
+    fstream_.write(line.data(), static_cast<std::streamsize>(line.size()));
+  }
+
+  /// Passes buffered lines to the operating system. The logger calls this after each batch, so
+  /// lines reach the file within one flush period of being logged.
+  void flush() override {
+    fstream_.flush();
   }
 };
 

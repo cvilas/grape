@@ -4,21 +4,16 @@
 
 #pragma once
 
-#include <filesystem>
-#include <format>
+#include <string>
 
 #include "grape/log/record.h"
 
 namespace grape::log {
 
-/// Default log formatter implementation.
+/// Default log formatter implementation. Formats a record as
+/// "[timestamp] [logger] [severity] [file:line] message"
 struct DefaultFormatter {
-  static auto format(const Record& record) -> std::string {
-    const auto file_name = std::filesystem::path(record.location.file_name()).filename().string();
-    return std::format("[{}] [{}] [{}] [{}:{}] {}", record.timestamp, record.logger_name,
-                       toString(record.severity), file_name, record.location.line(),
-                       record.message.cStr());
-  }
+  static auto format(const Record& record) -> std::string;
 };
 
 }  // namespace grape::log

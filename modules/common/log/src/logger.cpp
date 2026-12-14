@@ -56,12 +56,14 @@ void Logger::sinkLoop(const std::stop_token& st) noexcept {
 //-------------------------------------------------------------------------------------------------
 void Logger::flush() noexcept {
   try {
-    const auto record_reader = [this](std::span<const std::byte> frame) -> void {
+    auto written = false;
+    const auto record_reader = [this, &written](std::span<const std::byte> frame) -> void {
       assert(sizeof(Record) == frame.size_bytes());
       if (config_.sink != nullptr) {
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         const auto* const record = reinterpret_cast<const Record*>(frame.data());
         config_.sink->write(*record);
+        written = true;
       }
     };
 
@@ -82,7 +84,13 @@ void Logger::flush() noexcept {
             .message{ "{} records missed", delta_missed_logs },  //
             .severity = Severity::Warn,
         });
+        written = true;
       }
+    }
+
+    // let the sink pass on what it has buffered, once per batch rather than once per record
+    if (written) {
+      config_.sink->flush();
     }
   } catch (...) {
     (void)std::fputs("Ignored exception in Logger::flush()", stderr);
