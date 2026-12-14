@@ -4,21 +4,29 @@
 
 #include "grape/log/logger.h"
 
+#include <algorithm>
 #include <cassert>
 #include <condition_variable>
 #include <cstdio>  // for fputs, stderr
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "grape/exception.h"
 #include "grape/log/severity.h"
 #include "grape/log/sinks/sink.h"
 
+namespace {
+constexpr auto MAX_BATCH_SIZE = 64UZ;
+}  // namespace
+
 namespace grape::log {
 
 struct Logger::Backend {
   std::uint32_t missed_logs{ 0 };
+  std::size_t max_batch_size{ 0 };
+  std::vector<Record> batch;  //!< reused across flushes, with room for the missed-logs record
   std::mutex wait_mutex;
   std::condition_variable_any wait_condition;
   std::jthread sink_thread;
@@ -29,6 +37,8 @@ Logger::Logger(Config&& config)
   : queue_({ .frame_length = sizeof(Record), .num_frames = config.queue_capacity })
   , backend_(std::make_unique<Backend>())
   , config_(std::move(config)) {
+  backend_->max_batch_size = std::min(config_.queue_capacity, MAX_BATCH_SIZE);
+  backend_->batch.reserve(backend_->max_batch_size + 1);
   backend_->sink_thread = std::jthread([this](const std::stop_token& st) -> auto { sinkLoop(st); });
 }
 
@@ -55,36 +65,46 @@ void Logger::sinkLoop(const std::stop_token& st) noexcept {
 
 //-------------------------------------------------------------------------------------------------
 void Logger::flush() noexcept {
+  auto& batch = backend_->batch;
+  auto num_unwritten = 0UZ;  //!< records taken off the queue and not yet written
   try {
-    const auto record_reader = [this](std::span<const std::byte> frame) -> void {
+    const auto max_batch_size = backend_->max_batch_size;
+    const auto record_reader = [&batch](std::span<const std::byte> frame) -> void {
       assert(sizeof(Record) == frame.size_bytes());
-      if (config_.sink != nullptr) {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-        const auto* const record = reinterpret_cast<const Record*>(frame.data());
-        config_.sink->write(*record);
-      }
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+      batch.push_back(*reinterpret_cast<const Record*>(frame.data()));
     };
 
-    // flush all log records
-    while (queue_.visitToRead(record_reader)) {
-    }
+    // pass records on in batches until the queue is drained
+    auto drained = false;
+    while (not drained) {
+      batch.clear();
+      while (batch.size() < max_batch_size and queue_.visitToRead(record_reader)) {
+      }
+      num_unwritten = batch.size();
+      drained = (num_unwritten < max_batch_size);
 
-    // make a note of number of logs missed
-    const auto missed_logs = missed_logs_.load(std::memory_order_relaxed);
-    if (backend_->missed_logs != missed_logs) {
-      const auto delta_missed_logs = missed_logs - backend_->missed_logs;
-      backend_->missed_logs = missed_logs;
-      if (config_.sink != nullptr) {
-        config_.sink->write({
-            .timestamp{ WallClock::now() },                      //
-            .location{ std::source_location::current() },        //
-            .logger_name{ config_.logger_name },                 //
-            .message{ "{} records missed", delta_missed_logs },  //
+      // make a note of number of logs missed
+      const auto missed_logs = missed_logs_.load(std::memory_order_relaxed);
+      if (backend_->missed_logs != missed_logs) {
+        batch.push_back({
+            .timestamp{ WallClock::now() },                                        //
+            .location{ std::source_location::current() },                          //
+            .logger_name{ config_.logger_name },                                   //
+            .message{ "{} records missed", missed_logs - backend_->missed_logs },  //
             .severity = Severity::Warn,
         });
       }
+
+      if (config_.sink != nullptr and not batch.empty()) {
+        config_.sink->write(batch);
+      }
+      backend_->missed_logs = missed_logs;
+      num_unwritten = 0;
     }
   } catch (...) {
+    // count the batch as missed, so the next flush reports it along with any earlier misses
+    missed_logs_.fetch_add(static_cast<std::uint32_t>(num_unwritten), std::memory_order_relaxed);
     (void)std::fputs("Ignored exception in Logger::flush()", stderr);
     grape::Exception::print();
   }

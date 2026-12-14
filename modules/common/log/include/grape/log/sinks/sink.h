@@ -5,6 +5,7 @@
 #pragma once
 
 #include <concepts>
+#include <span>
 #include <string>
 
 namespace grape::log {
@@ -22,7 +23,7 @@ concept Formatter = requires(const Record& record) {
 /// Abstract interface for log sinks
 struct Sink {
   virtual ~Sink();
-  virtual void write(const Record& record) = 0;
+  virtual void write(std::span<const Record> records) = 0;
 
   Sink(Sink const&) = delete;
   Sink(Sink&&) = default;
