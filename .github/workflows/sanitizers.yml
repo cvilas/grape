@@ -13,9 +13,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  x86_64:
-    runs-on: [self-hosted, X64]
-    name: Specialist sanitizers (x86_64)
+  run:
+    runs-on: ${{ matrix.runner }}
+    name: Specialist sanitizers (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: [self-hosted, X64]
+          - arch: aarch64
+            runner: [self-hosted, ARM64]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -40,59 +48,53 @@ jobs:
           ./toolchains/install_llvm.sh
 
       - name: Configure (tsan)
+        if: ${{ matrix.arch == 'x86_64' }}
         run: cmake --preset llvm-tsan -DBUILD_MODULES=all
 
       - name: Build tests (tsan)
+        if: ${{ matrix.arch == 'x86_64' }}
         run: cmake --build build/llvm-tsan --target tests --parallel "$(nproc)"
 
       - name: Run tests (tsan)
+        if: ${{ matrix.arch == 'x86_64' }}
         env:
           TSAN_OPTIONS: halt_on_error=1:history_size=7:second_deadlock_stack=1
         run: cmake --build build/llvm-tsan --target check --parallel "$(nproc)"
 
       - name: Configure (rtsan)
+        if: ${{ matrix.arch == 'x86_64' }}
         run: cmake --preset llvm-rtsan -DBUILD_MODULES=realtime
 
       - name: Build tests (rtsan)
+        if: ${{ matrix.arch == 'x86_64' }}
         run: cmake --build build/llvm-rtsan --target tests --parallel "$(nproc)"
 
       - name: Run tests (rtsan)
+        if: ${{ matrix.arch == 'x86_64' }}
         env:
           RTSAN_OPTIONS: halt_on_error=1
         run: cmake --build build/llvm-rtsan --target check --parallel "$(nproc)"
 
-  arm64:
-    runs-on: [self-hosted, ARM64]
-    name: SPMC stress (aarch64)
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          lfs: true
-          fetch-depth: 100
-          fetch-tags: true
-
-      - name: Install system dependencies and utilities
-        run: |
-          chmod +x ./toolchains/install_base.sh
-          ./toolchains/install_base.sh
-
-      - name: Install CMake
-        run: |
-          chmod +x ./toolchains/install_cmake.sh
-          ./toolchains/install_cmake.sh
-
-      - name: Install LLVM/Clang toolchain
-        run: |
-          chmod +x ./toolchains/install_llvm.sh
-          ./toolchains/install_llvm.sh
-
-      - name: Configure
+      - name: Configure (llvm)
+        if: ${{ matrix.arch == 'aarch64' }}
         run: cmake --preset llvm -DBUILD_MODULES=realtime \
           -DENABLE_FORMATTER=OFF -DENABLE_LINTER=OFF
 
-      - name: Build tests
+      - name: Build stress tests
+        if: ${{ matrix.arch == 'aarch64' }}
         run: cmake --build build/llvm --target tests --parallel "$(nproc)"
 
-      - name: Run tests
+      - name: Run SPMC stress test
+        if: ${{ matrix.arch == 'aarch64' }}
         run: ./build/llvm/bin/grape_realtime_tests "[stress]"
+
+      - name: Configure (asan + ubsan)
+        if: ${{ matrix.arch == 'aarch64' }}
+        run: cmake --preset llvm-asan-ubsan -DBUILD_MODULES=all
+
+      - name: Run tests (asan + ubsan)
+        if: ${{ matrix.arch == 'aarch64' }}
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: cmake --build build/llvm-asan-ubsan --target check --parallel "$(nproc)"
