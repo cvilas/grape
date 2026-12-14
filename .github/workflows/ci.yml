@@ -32,13 +32,7 @@ jobs:
         with:
           lfs: true
           fetch-depth: 100
-
-      - name: Pull LFS files
-        run: git lfs pull
-          
-      - name: Fetch history for versioning
-        run: |
-          git fetch --unshallow --tags || git fetch --depth=100 --tags
+          fetch-tags: true
 
       - name: Compute changed-modules base ref
         run: |
@@ -59,7 +53,7 @@ jobs:
           echo "BUILD_CHANGED_MODULES_REF=${CHANGED_REF}" >> $GITHUB_ENV
           echo "Using BUILD_CHANGED_MODULES_REF=${CHANGED_REF}"
 
-      - name: Install system dependencies and utilities 
+      - name: Install system dependencies and utilities
         run: |
           chmod +x ./toolchains/install_base.sh
           ./toolchains/install_base.sh
@@ -73,7 +67,7 @@ jobs:
         run: |
           chmod +x ./toolchains/install_llvm.sh
           ./toolchains/install_llvm.sh
-      
+
       - name: Install GCC toolchain
         run: |
           chmod +x ./toolchains/install_gcc.sh
@@ -83,18 +77,6 @@ jobs:
         run: |
           echo "CCACHE_DIR=$HOME/.cache/ccache" >> $GITHUB_ENV
           echo "CTCACHE_DIR=$HOME/.cache/ctcache" >> $GITHUB_ENV
-
-      # Restore latest cache via prefix match (unique key never hits); refreshed only on merges 
-      # to main/master (see "Save build cache" below).
-      - name: Restore build cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ${{ env.CCACHE_DIR }}
-            ${{ env.CTCACHE_DIR }}
-          key: grape-${{ runner.arch }}-${{ runner.os }}-cache-${{ github.run_id }}
-          restore-keys: |
-            grape-${{ runner.arch }}-${{ runner.os }}-cache-
 
       - name: Configure (llvm)
         run: |
@@ -135,78 +117,8 @@ jobs:
       - name: Run unit tests (gcc)
         run: cmake --build build/native --target check --parallel "$(nproc)"
 
-      - name: Report ccache stats
-        run: ccache -s
-
-      # Only refresh the cache after a successful merge to main/master, not on every PR build.
-      - name: Save build cache
-        if: ${{ github.event_name == 'push' }}
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ${{ env.CCACHE_DIR }}
-            ${{ env.CTCACHE_DIR }}
-          key: grape-${{ runner.arch }}-${{ runner.os }}-cache-${{ github.run_id }}        
-
-  sanitize-asan-ubsan:
-    if: "${{ !contains(github.event.pull_request.labels.*.name, 'autorelease: pending') }}"
-    runs-on: [self-hosted, X64]
-    name: Sanitize (ASan + UBSan, x86_64)
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          lfs: true
-          fetch-depth: 100
-
-      - name: Pull LFS files
-        run: git lfs pull
-
-      - name: Fetch history for versioning
-        run: git fetch --unshallow --tags || git fetch --depth=100 --tags
-
-      - name: Compute changed-modules base ref
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            CHANGED_REF="${{ github.event.pull_request.base.sha }}"
-          else
-            CHANGED_REF="${{ github.event.before }}"
-          fi
-
-          if [ -z "${CHANGED_REF}" ] || [ "${CHANGED_REF}" = "0000000000000000000000000000000000000000" ]; then
-            CHANGED_REF="HEAD~1"
-          fi
-
-          git fetch --no-tags --depth=1 origin "${CHANGED_REF}" || true
-          echo "BUILD_CHANGED_MODULES_REF=${CHANGED_REF}" >> $GITHUB_ENV
-
-      - name: Install system dependencies and utilities
-        run: |
-          chmod +x ./toolchains/install_base.sh
-          ./toolchains/install_base.sh
-
-      - name: Install CMake
-        run: |
-          chmod +x ./toolchains/install_cmake.sh
-          ./toolchains/install_cmake.sh
-
-      - name: Install LLVM/Clang toolchain
-        run: |
-          chmod +x ./toolchains/install_llvm.sh
-          ./toolchains/install_llvm.sh
-
-      - name: Set cache directory
-        run: echo "CCACHE_DIR=$HOME/.cache/ccache" >> $GITHUB_ENV
-
-      - name: Restore build cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: grape-${{ runner.arch }}-${{ runner.os }}-sanitizer-cache-${{ github.run_id }}
-          restore-keys: |
-            grape-${{ runner.arch }}-${{ runner.os }}-sanitizer-cache-
-
-      - name: Configure
+      - name: Configure (asan + ubsan)
+        if: ${{ matrix.name == 'x86_64' }}
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             if git diff --quiet "${BUILD_CHANGED_MODULES_REF}" HEAD -- \
@@ -220,16 +132,13 @@ jobs:
             cmake --preset llvm-asan-ubsan -DBUILD_MODULES=all
           fi
 
-      - name: Build and run unit tests
+      - name: Build and run unit tests (asan + ubsan)
+        if: ${{ matrix.name == 'x86_64' }}
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: cmake --build build/llvm-asan-ubsan --target check --parallel "$(nproc)"
 
-      - name: Save build cache
-        if: ${{ github.event_name == 'push' }}
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: grape-${{ runner.arch }}-${{ runner.os }}-sanitizer-cache-${{ github.run_id }}
+      - name: Report ccache stats
+        run: ccache -s
         
