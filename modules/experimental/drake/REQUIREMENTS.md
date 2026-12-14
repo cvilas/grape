@@ -179,8 +179,10 @@ Measured on a Pi 5 with the target NVMe drive, running the reference workload, u
   allowed in offline tools only.
 - **DRK-IMPL-03** the core (format, writer, reader) should stay under about 2,500 lines, not counting tests and tools.
 - **DRK-IMPL-04** errors are returned as `std::expected`. No exceptions on the write path.
-- **DRK-IMPL-05** use C++26 features where they make the code simpler. For example, static reflection may generate
-  schemas for typed channels, but only behind a toolchain check, and it is not needed by the core.
+- **DRK-IMPL-05** use C++26 features where they make the code simpler, but only those that work on all of grape's
+  toolchains: GCC with libstdc++, and Clang with libstdc++ and with libc++. Features supported by only some of
+  them, such as contracts, `std::inplace_vector` and static reflection as of 2026-12, are not used until all of them
+  support it (see DESIGN.md, section 10).
 - **DRK-IMPL-06** follow grape's module conventions: `gbs`, README, examples, tests.
 
 ## 11. Verification (VER)
