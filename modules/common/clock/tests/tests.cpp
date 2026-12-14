@@ -2,7 +2,14 @@
 // Copyright (C) 2026 GRAPE Contributors
 //=================================================================================================
 
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <format>
+#include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 
 #include "catch2/catch_test_macros.hpp"
 #include "grape/clock/clock_broadcaster.h"
@@ -127,6 +134,104 @@ TEST_CASE("FollowerClock operation with broadcaster", "[clock]") {
   REQUIRE(clock.now() >= target);
 
   // NOLINTEND(bugprone-unchecked-optional-access)
+}
+
+//-------------------------------------------------------------------------------------------------
+auto uniqueClockName(std::string_view test) -> std::string {
+  return std::format("test_clock_{}_{}", test, grape::WallClock::now().time_since_epoch().count());
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Next tick is detected when ticks differ by a multiple of 2^32 ns", "[clock]") {
+  using namespace std::chrono_literals;
+  using grape::clock::FollowerClock;
+  const auto name = uniqueClockName("wrap");
+  auto broadcaster = grape::clock::ClockBroadcaster({ .name = name });
+  const auto clock = FollowerClock(name);
+  broadcaster.post(FollowerClock::fromNanos(0));
+
+  // Every tick has the same lower 32 bits, so a futex on those bits would never see a change
+  static constexpr auto WAIT_TIMEOUT = 5s;
+  auto ticked = std::atomic_bool{ false };
+  auto done = std::atomic_bool{ false };
+  const auto start = std::chrono::steady_clock::now();
+  auto waiter = std::jthread([&] {
+    ticked = clock.waitForNextTick(WAIT_TIMEOUT);
+    done = true;
+  });
+  static constexpr auto TWO_POW_32 = 4'294'967'296LL;
+  for (auto i = 1LL; not done; ++i) {
+    std::this_thread::sleep_for(10ms);
+    broadcaster.post(FollowerClock::fromNanos(i * TWO_POW_32));
+  }
+  waiter.join();
+  REQUIRE(ticked);
+  REQUIRE(std::chrono::steady_clock::now() - start < WAIT_TIMEOUT);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Waiting for the next tick times out if none arrives", "[clock]") {
+  using namespace std::chrono_literals;
+  const auto name = uniqueClockName("timeout");
+  const auto broadcaster = grape::clock::ClockBroadcaster({ .name = name });
+  const auto clock = grape::clock::FollowerClock(name);
+  REQUIRE_FALSE(clock.waitForNextTick(50ms));
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Followers sleeping until different times each wake at their own time", "[clock]") {
+  using namespace std::chrono_literals;
+  using grape::clock::FollowerClock;
+  static constexpr auto NUM_FOLLOWERS = 40UZ;  // more than the deadline slots in shared memory
+  static constexpr auto TICK = std::chrono::milliseconds(1);
+  static constexpr auto TEST_TIMEOUT = 10s;
+  const auto name = uniqueClockName("deadlines");
+  auto broadcaster = grape::clock::ClockBroadcaster({ .name = name });
+
+  // follower i sleeps until (i + 1) ticks, and records the time it woke
+  auto woke_at = std::vector<std::int64_t>(NUM_FOLLOWERS, -1);
+  auto num_woken = std::atomic_size_t{ 0 };
+  auto followers = std::vector<std::jthread>{};
+  for (auto i = 0UZ; i < NUM_FOLLOWERS; ++i) {
+    followers.emplace_back([&, i] {
+      const auto clock = FollowerClock(name);
+      clock.sleepUntil(FollowerClock::TimePoint{ TICK * (i + 1) });
+      woke_at.at(i) = FollowerClock::toNanos(clock.now());
+      ++num_woken;
+    });
+  }
+
+  // let the followers go to sleep, then advance time one tick per millisecond until all wake
+  const auto give_up = std::chrono::steady_clock::now() + TEST_TIMEOUT;
+  std::this_thread::sleep_for(100ms);
+  auto now = FollowerClock::TimePoint{};
+  while ((num_woken < NUM_FOLLOWERS) and (std::chrono::steady_clock::now() < give_up)) {
+    now += TICK;
+    broadcaster.post(now);
+    std::this_thread::sleep_for(1ms);
+  }
+  REQUIRE(num_woken == NUM_FOLLOWERS);
+  followers.clear();
+  for (auto i = 0UZ; i < NUM_FOLLOWERS; ++i) {
+    CAPTURE(i);
+    REQUIRE(woke_at.at(i) >= FollowerClock::toNanos(FollowerClock::TimePoint{ TICK * (i + 1) }));
+  }
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Sleeping ends when the broadcaster stops ticking", "[clock]") {
+  using namespace std::chrono_literals;
+  using grape::clock::FollowerClock;
+  const auto name = uniqueClockName("stall");
+  auto broadcaster = grape::clock::ClockBroadcaster({ .name = name });
+  const auto clock = FollowerClock(name);
+  broadcaster.post(FollowerClock::fromNanos(0));
+
+  const auto start = std::chrono::steady_clock::now();
+  clock.sleepFor(1h);
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  REQUIRE(elapsed >= 400ms);  // gives up after 500 ms without a tick
+  REQUIRE(elapsed < 5s);
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
