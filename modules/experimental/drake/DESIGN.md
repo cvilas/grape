@@ -114,10 +114,10 @@ public:
 }
 ```
 
-- **Producers:** a channel has a single producer by contract. Debug builds check this by recording the producer's
-  thread ID. Write from as many threads as you like, as long as each thread uses its own channels.
+- **Producers:** each channel must have a single producer. Debug builds check this with `assert`, by recording the
+  producer's thread ID. Write from as many threads as you like, as long as each thread uses its own channels.
 - **Lifetime:** a `Channel` holds a reference to state owned by the `Writer`. Using a channel after `close()` is a
-  contract violation, checked with `pre(...)`.
+  precondition violation, checked with `assert` in debug builds, as grape's real-time queues do.
 - **`log_time`:** when the caller doesn't pass it, `write()` reads the configured clock through vDSO
   (`clock_gettime`, about 30 ns, no system call).
 
@@ -356,14 +356,26 @@ on each other. CRC32C uses the ARMv8 `crc32c` instructions on aarch64 and SSE4.2
 
 ## 10. C++26 features used
 
-- **Contracts (`pre`, `post`, `contract_assert`):** API preconditions, the single-producer check, buffer invariants.
-- **`std::inplace_vector`:** fixed-capacity buffer pools and small lists, with no allocation on the data path.
+drake must build with GCC and Clang, so it only uses features that work on all three of grape's toolchains: GCC 16
+with libstdc++, Clang 23 with libstdc++, and Clang 23 with libc++. Each feature below was checked on all three.
+
 - **`#embed`:** golden test files.
-- **Static reflection, later:** a typed `TypedChannel<T>` that generates its schema and serialiser from `T`. This
-  connects to grape's "compile-time schema generation" roadmap item. Keep it outside the core until both toolchains
-  support it.
+- **Structured-binding packs** (`auto& [... fields] = value`), through serdes. A typed `TypedChannel<T>` serialises
+  `T` with serdes and takes its schema from serdes's compile-time schema generation (`docs/schema.md`), which needs no
+  reflection. It sits on top of the core, which deals only in bytes.
 - **Also used** (from earlier standards): `std::expected` throughout, `std::span` for every byte buffer,
-  `std::jthread` with `std::stop_token` for the writer thread, and ranges for `MessageRange`.
+  `std::jthread` with `std::stop_token` for the writer thread, `std::hardware_destructive_interference_size` for
+  cache-line separation, and ranges for `MessageRange`.
+
+**Not used yet**, and what to use instead:
+
+| Feature | Status, 2026-12 | Instead |
+|---|---|---|
+| Contracts (`pre`, `post`, `contract_assert`) | GCC 16 implements them (`__cpp_contracts = 202502`), but the default `enforce` semantic needs `-lstdc++exp` for its violation handler. Clang 23 doesn't parse them | `assert` for preconditions and invariants, matching grape's real-time queues, and `grape::panic` for fatal errors |
+| `std::inplace_vector` | In libstdc++, missing from libc++ | Buffer pools are a `std::vector` (or `std::array`) sized when the channel is created. Allocation is allowed then, because `addChannel` isn't on the real-time path; nothing is allocated afterwards |
+| Static reflection | GCC 16 with `-freflection` only | Names come from the compiler's function name (serdes `docs/schema.md`, section 6) |
+
+Move to contracts once Clang supports them, by replacing `assert`s with `pre`, `post` and `contract_assert`.
 
 ## 11. Alternatives considered
 
