@@ -77,7 +77,8 @@ jobs:
 
       - name: Configure (llvm)
         if: ${{ matrix.arch == 'aarch64' }}
-        run: cmake --preset llvm -DBUILD_MODULES=realtime \
+        run: >-
+          cmake --preset llvm -DBUILD_MODULES=realtime
           -DENABLE_FORMATTER=OFF -DENABLE_LINTER=OFF
 
       - name: Build stress tests
