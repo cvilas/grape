@@ -26,7 +26,6 @@
 
 #include "grape/exception.h"
 #include "grape/shared_memory.h"
-#include "grape/utils/scope_guard.h"
 
 namespace grape::clock {
 
@@ -211,16 +210,10 @@ inline auto Tick::waitUntil(std::int64_t deadline, std::chrono::milliseconds sta
   } else {
     any_tick_waiters_.fetch_add(1, std::memory_order_seq_cst);
   }
-  const auto unregister = ScopeGuard{ [this, slot] {
-    if (slot) {
-      releaseSlot(*slot);
-    } else {
-      any_tick_waiters_.fetch_sub(1, std::memory_order_seq_cst);
-    }
-  } };
   const auto bits = slot ? (1U << *slot) : ANY_TICK_BIT;
 
   // the stall timer restarts only when ticks arrive, not on signals or spurious wakes
+  auto reached = true;
   auto seen = count_.load(std::memory_order_seq_cst);
   auto until = std::chrono::steady_clock::now() + stall_timeout;
   while (get() < deadline) {
@@ -230,10 +223,17 @@ inline auto Tick::waitUntil(std::int64_t deadline, std::chrono::milliseconds sta
       seen = count;
       until = std::chrono::steady_clock::now() + stall_timeout;
     } else if (timed_out) {
-      return false;
+      reached = false;
+      break;
     }
   }
-  return true;
+
+  if (slot) {
+    releaseSlot(*slot);
+  } else {
+    any_tick_waiters_.fetch_sub(1, std::memory_order_seq_cst);
+  }
+  return reached;
 }
 
 //-------------------------------------------------------------------------------------------------

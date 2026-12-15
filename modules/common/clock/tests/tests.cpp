@@ -249,10 +249,8 @@ TEST_CASE("Signals do not keep a sleeper waiting after ticking stops", "[clock]"
   broadcaster.post(FollowerClock::fromNanos(0));
 
   // a handled signal interrupts the futex wait
-  struct sigaction action{};
-  struct sigaction old_action{};
-  action.sa_handler = [](int /*signal*/) {};
-  REQUIRE(::sigaction(SIGUSR1, &action, &old_action) == 0);
+  auto* const old_handler = std::signal(SIGUSR1, [](int /*signal*/) {});
+  REQUIRE(old_handler != SIG_ERR);
 
   // interrupt the sleeper more often than its 500 ms stall timeout
   auto done = std::atomic_bool{ false };
@@ -267,7 +265,7 @@ TEST_CASE("Signals do not keep a sleeper waiting after ticking stops", "[clock]"
   }
   const auto woke_while_signalled = done.load();
   sleeper.join();
-  ::sigaction(SIGUSR1, &old_action, nullptr);
+  std::ignore = std::signal(SIGUSR1, old_handler);
   REQUIRE(woke_while_signalled);
 }
 
