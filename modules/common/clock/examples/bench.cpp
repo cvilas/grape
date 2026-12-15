@@ -103,6 +103,7 @@ BENCHMARK(bmFollowerClockSleepFor)
 void bmFollowerClockNow(benchmark::State& state) {
   const auto* const clock_name = "bm_clock";
 
+  const auto broadcaster = grape::clock::ClockBroadcaster({ .name = clock_name });  // owns the shm
   const auto clock = grape::clock::FollowerClock(clock_name);
 
   for (const auto unused : state) {

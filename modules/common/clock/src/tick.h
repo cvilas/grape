@@ -12,8 +12,10 @@
 #include <climits>
 #include <cstdint>
 #include <ctime>
+#include <format>
 #include <limits>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
@@ -24,6 +26,7 @@
 
 #include "grape/exception.h"
 #include "grape/shared_memory.h"
+#include "grape/utils/scope_guard.h"
 
 namespace grape::clock {
 
@@ -33,12 +36,16 @@ namespace grape::clock {
 // Followers sleep on a futex. To keep post() cheap, the broadcaster makes the futex system call
 // only when a follower needs waking:
 // - A follower waiting for the next tick counts itself in any_tick_waiters_.
-// - A follower sleeping until a deadline claims a slot in deadlines_, and is woken only when a tick
-//   reaches its deadline. Each slot has its own futex bitset bit, so other sleepers stay asleep.
-//   When every slot is taken, it wakes on every tick instead.
+// - A follower sleeping until a deadline claims a slot in deadlines_, and is woken only by the tick
+//   that reaches its deadline. Each slot has its own futex bitset bit, so other sleepers stay
+//   asleep. When every slot is taken, it wakes on every tick instead.
 // A follower registers before it reads count_, and post() changes count_ before it looks for
 // registrations. With sequentially consistent operations, either post() sees the follower, or the
 // follower sees the new count and doesn't sleep.
+//
+// A follower that dies while registered leaves its registration behind until the broadcaster
+// recreates the shared memory: its slot stays taken, and a leftover any_tick_waiters_ count makes
+// every post() call futex wake.
 //
 // Shared memory starts zeroed, which is a valid initial state.
 class Tick {
@@ -57,7 +64,8 @@ public:
 
   /// Wait for a tick at or after a deadline
   /// @param deadline time to wait for, in nanoseconds
-  /// @param stall_timeout How long ticks may stop arriving before giving up
+  /// @param stall_timeout How long ticks may stop arriving before giving up. A follower holding a
+  /// slot isn't woken by ticks before its deadline, so it may notice only after twice this long
   /// @return true if the deadline was reached, false if ticks stopped arriving first
   [[nodiscard]] auto waitUntil(std::int64_t deadline, std::chrono::milliseconds stall_timeout)
       -> bool;
@@ -99,7 +107,8 @@ struct ShmTick : SharedMemory {
   }
 
   static auto init(std::string_view id) -> SharedMemory {
-    // Try to create shared memory. If that fails, try to open. If that fails, give up
+    // Create, or else open the one another process created. Its creator sizes it just after
+    // creating it, so retry briefly. A region of another size is from an incompatible version
     const auto shm_name = shmName(id);
     static constexpr auto ACCESS = SharedMemory::Access::ReadWrite;
     auto maybe_shm = SharedMemory::create(shm_name, TICK_SIZE, ACCESS);
@@ -113,11 +122,13 @@ struct ShmTick : SharedMemory {
     const auto give_up = std::chrono::steady_clock::now() + INIT_TIMEOUT;
     for (;;) {
       maybe_shm = SharedMemory::open(shm_name, ACCESS);
-      if (maybe_shm) {
+      if (maybe_shm and (maybe_shm->data().size() == TICK_SIZE)) {
         return std::move(maybe_shm.value());
       }
       if (std::chrono::steady_clock::now() >= give_up) {
-        const auto open_msg = maybe_shm.error().message();
+        const auto open_msg =
+            maybe_shm ? std::format("{} bytes, expected {}", maybe_shm->data().size(), TICK_SIZE) :
+                        std::string{ maybe_shm.error().message() };
         panic<Exception>(std::format("Shm create: '{}'; open: '{}'", create_msg, open_msg));
       }
       std::this_thread::sleep_for(RETRY_PERIOD);
@@ -145,15 +156,18 @@ inline auto Tick::get() const -> std::int64_t {
 
 //-------------------------------------------------------------------------------------------------
 inline void Tick::post(std::int64_t nanos) {
+  const auto prev = nanos_.load(std::memory_order_relaxed);  // the broadcaster is the only writer
   nanos_.store(nanos, std::memory_order_relaxed);  // published by the release in fetch_add
   count_.fetch_add(1, std::memory_order_seq_cst);
 
-  // wake only the followers waiting for this tick
+  // Wake only the followers waiting for this tick. A slot is woken only by the tick that reaches
+  // its deadline, so a sleeper that died costs one futile wake, not one every tick
   auto wake_bits = (any_tick_waiters_.load(std::memory_order_seq_cst) > 0) ? ANY_TICK_BIT : 0U;
   auto claimed = claimed_slots_.load(std::memory_order_seq_cst);
   while (claimed != 0) {
     const auto slot = static_cast<unsigned>(std::countr_zero(claimed));
-    if (deadlines_.at(slot).load(std::memory_order_seq_cst) <= nanos) {
+    const auto deadline = deadlines_.at(slot).load(std::memory_order_seq_cst);
+    if ((prev < deadline) and (deadline <= nanos)) {
       wake_bits |= (1U << slot);
     }
     claimed &= claimed - 1;  // clear lowest set bit
@@ -197,27 +211,29 @@ inline auto Tick::waitUntil(std::int64_t deadline, std::chrono::milliseconds sta
   } else {
     any_tick_waiters_.fetch_add(1, std::memory_order_seq_cst);
   }
+  const auto unregister = ScopeGuard{ [this, slot] {
+    if (slot) {
+      releaseSlot(*slot);
+    } else {
+      any_tick_waiters_.fetch_sub(1, std::memory_order_seq_cst);
+    }
+  } };
   const auto bits = slot ? (1U << *slot) : ANY_TICK_BIT;
 
-  auto reached = true;
-  for (;;) {
-    const auto seen = count_.load(std::memory_order_seq_cst);
-    if (get() >= deadline) {
-      break;
-    }
-    const auto woken = sleep(seen, bits, std::chrono::steady_clock::now() + stall_timeout);
-    if (not woken and (count_.load(std::memory_order_seq_cst) == seen)) {
-      reached = false;  // no tick for stall_timeout
-      break;
+  // the stall timer restarts only when ticks arrive, not on signals or spurious wakes
+  auto seen = count_.load(std::memory_order_seq_cst);
+  auto until = std::chrono::steady_clock::now() + stall_timeout;
+  while (get() < deadline) {
+    const auto timed_out = not sleep(seen, bits, until);
+    const auto count = count_.load(std::memory_order_seq_cst);
+    if (count != seen) {
+      seen = count;
+      until = std::chrono::steady_clock::now() + stall_timeout;
+    } else if (timed_out) {
+      return false;
     }
   }
-
-  if (slot) {
-    releaseSlot(*slot);
-  } else {
-    any_tick_waiters_.fetch_sub(1, std::memory_order_seq_cst);
-  }
-  return reached;
+  return true;
 }
 
 //-------------------------------------------------------------------------------------------------

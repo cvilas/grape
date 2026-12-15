@@ -4,17 +4,22 @@
 
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdint>
 #include <format>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
+
+#include <pthread.h>
 
 #include "catch2/catch_test_macros.hpp"
 #include "grape/clock/clock_broadcaster.h"
 #include "grape/clock/follower_clock.h"
 #include "grape/exception.h"
+#include "grape/shared_memory.h"
 #include "grape/wall_clock.h"
 
 namespace {
@@ -232,6 +237,49 @@ TEST_CASE("Sleeping ends when the broadcaster stops ticking", "[clock]") {
   const auto elapsed = std::chrono::steady_clock::now() - start;
   REQUIRE(elapsed >= 400ms);  // gives up after 500 ms without a tick
   REQUIRE(elapsed < 5s);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Signals do not keep a sleeper waiting after ticking stops", "[clock]") {
+  using namespace std::chrono_literals;
+  using grape::clock::FollowerClock;
+  const auto name = uniqueClockName("signal");
+  auto broadcaster = grape::clock::ClockBroadcaster({ .name = name });
+  const auto clock = FollowerClock(name);
+  broadcaster.post(FollowerClock::fromNanos(0));
+
+  // a handled signal interrupts the futex wait
+  struct sigaction action{};
+  struct sigaction old_action{};
+  action.sa_handler = [](int /*signal*/) {};
+  REQUIRE(::sigaction(SIGUSR1, &action, &old_action) == 0);
+
+  // interrupt the sleeper more often than its 500 ms stall timeout
+  auto done = std::atomic_bool{ false };
+  auto sleeper = std::jthread([&] {
+    clock.sleepFor(1h);
+    done = true;
+  });
+  const auto give_up = std::chrono::steady_clock::now() + 5s;
+  while ((not done) and (std::chrono::steady_clock::now() < give_up)) {
+    std::this_thread::sleep_for(50ms);
+    ::pthread_kill(sleeper.native_handle(), SIGUSR1);
+  }
+  const auto woke_while_signalled = done.load();
+  sleeper.join();
+  ::sigaction(SIGUSR1, &old_action, nullptr);
+  REQUIRE(woke_while_signalled);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Shared memory of another size is rejected as incompatible", "[clock]") {
+  const auto name = uniqueClockName("size");
+  const auto shm_name = std::format("/{}_tick", name);
+  const auto shm = grape::SharedMemory::create(shm_name, sizeof(std::int64_t),
+                                               grape::SharedMemory::Access::ReadWrite);
+  REQUIRE(shm.has_value());
+  CHECK_THROWS(grape::clock::FollowerClock(name));
+  std::ignore = grape::SharedMemory::remove(shm_name);
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
