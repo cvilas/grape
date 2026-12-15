@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/cvilas/grape/compare/v1.1.0...v1.1.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **serdes:** encodes bool as one byte under C++26 span rules ([5732b4d](https://github.com/cvilas/grape/commit/5732b4dee79bfcb8741c84b1c2471733d8ddc9bf))
+
 ## [1.1.0](https://github.com/cvilas/grape/compare/v1.0.0...v1.1.0) (2026-12-12)
 
 
