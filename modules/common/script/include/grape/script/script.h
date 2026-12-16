@@ -4,7 +4,6 @@
 
 #pragma once
 
-#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -14,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 #include "grape/exception.h"
 #include "grape/utils/enums.h"
@@ -32,12 +32,6 @@ concept Parsable = std::is_same_v<T, bool> ||         //
                    std::is_same_v<T, float> ||        //
                    std::is_same_v<T, std::string> ||  //
                    std::is_same_v<T, ConfigTable>;
-
-/// Concept defines data types that can be configured from a ConfigTable defined here
-template <typename T>
-concept Configurable = requires(T obj, const ConfigTable& table) {
-  { obj.configure(table) } -> std::same_as<void>;
-};
 
 //=================================================================================================
 /// Opens a configuration script, parses it and provides access to the root configuration table.
@@ -87,6 +81,13 @@ public:
   /// @return Value at the specified index, if found; error code otherwise.
   template <Parsable T>
   [[nodiscard]] auto read(size_t index) const -> std::expected<T, Error>;
+
+  /// Convenience method that throws instead
+  /// @tparam T The value data type
+  /// @param index The location within the array to read from. Indices start at zero.
+  /// @return Value at the specified index
+  template <Parsable T>
+  [[nodiscard]] auto readOrThrow(size_t index) const -> T;
 
   /// Returns the number of elements in the table if the table is an array, else 0
   [[nodiscard]] auto size() const -> size_t;
@@ -163,11 +164,11 @@ inline auto ConfigTable::read(const std::string& key) const
 //-------------------------------------------------------------------------------------------------
 template <Parsable T>
 inline auto ConfigTable::readOrThrow(const std::string& key) const -> T {
-  const auto option = read<T>(key);
+  auto option = read<T>(key);
   if (not option) {
     panic(std::format("Error reading {}: {}", key, toString(option.error())));
   }
-  return option.value();
+  return std::move(option).value();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -184,6 +185,16 @@ inline auto ConfigTable::read(size_t index) const -> std::expected<T, ConfigTabl
   } else if constexpr (std::is_same_v<T, ConfigTable>) {
     return readTable(index);
   }
+}
+
+//-------------------------------------------------------------------------------------------------
+template <Parsable T>
+inline auto ConfigTable::readOrThrow(size_t index) const -> T {
+  auto option = read<T>(index);
+  if (not option) {
+    panic(std::format("Error reading [{}]: {}", index, toString(option.error())));
+  }
+  return std::move(option).value();
 }
 
 }  // namespace grape::script

@@ -15,9 +15,9 @@
 //=================================================================================================
 
 namespace {
-// An example data structure that is configurable
+// An example data structure that is constructed from configuration
 struct PersonnelRecord {
-  void configure(const grape::script::ConfigTable& table);
+  static auto fromConfig(const grape::script::ConfigTable& table) -> PersonnelRecord;
   unsigned int age{ 0 };
   std::string name;
 };
@@ -35,9 +35,7 @@ auto main(int argc, const char* argv[]) -> int {
   (void)argv;
   try {
     const auto script = grape::script::ConfigScript(std::string(CONFIG));
-    const auto table = script.table();
-    PersonnelRecord record;
-    record.configure(table);
+    const auto record = PersonnelRecord::fromConfig(script.table());
     std::println("From configuration, name='{}', age={}.", record.name, record.age);
     return EXIT_SUCCESS;
   } catch (...) {
@@ -47,7 +45,9 @@ auto main(int argc, const char* argv[]) -> int {
 }
 
 //-------------------------------------------------------------------------------------------------
-void PersonnelRecord::configure(const grape::script::ConfigTable& table) {
-  age = static_cast<unsigned int>(table.readOrThrow<int>("age"));
-  name = table.readOrThrow<std::string>("name");
+auto PersonnelRecord::fromConfig(const grape::script::ConfigTable& table) -> PersonnelRecord {
+  return {
+    .age = static_cast<unsigned int>(table.readOrThrow<int>("age")),
+    .name = table.readOrThrow<std::string>("name"),
+  };
 }

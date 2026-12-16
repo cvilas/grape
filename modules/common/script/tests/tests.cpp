@@ -121,6 +121,21 @@ TEST_CASE("[configuration script tests]", "[script]") {
     const auto entry2 = root_table.read<bool>("name.non-existant-key");
     CHECK(entry2.error() == ConfigTable::Error::Unparsable);
   }
+
+  SECTION("readOrThrow returns tables and array elements") {
+    const auto table = root_table.readOrThrow<ConfigTable>("nested_table.nested_nested_table");
+    CHECK(table.read<float>("radius").has_value());
+
+    const auto array = root_table.readOrThrow<ConfigTable>("test_array");
+    CHECK(array.readOrThrow<int>(1) == 28);
+  }
+
+  SECTION("readOrThrow throws on error") {
+    CHECK_THROWS_AS(root_table.readOrThrow<ConfigTable>("non-existant-key"), grape::Exception);
+    const auto array = root_table.readOrThrow<ConfigTable>("test_array");
+    CHECK_THROWS_AS(array.readOrThrow<int>(array.size()), grape::Exception);
+    CHECK_THROWS_AS(array.readOrThrow<std::string>(0), grape::Exception);
+  }
 }
 
 //-------------------------------------------------------------------------------------------------
