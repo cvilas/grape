@@ -66,19 +66,6 @@ private:
 };
 
 //-------------------------------------------------------------------------------------------------
-[[maybe_unused]] constexpr auto toControlType(unsigned int ev_type)
-    -> grape::joystick::ControlType {
-  using grape::joystick::ControlType;
-  switch (ev_type) {
-      // clang-format off
-    case EV_KEY: return ControlType::Button;
-    case EV_ABS: return ControlType::Axis;
-    default: return ControlType::Unknown;
-      // clang-format on
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
 [[nodiscard]] constexpr auto toControlId(unsigned int ev_code) -> grape::joystick::ControlId {
   using grape::joystick::ControlId;
   switch (ev_code) {
