@@ -25,7 +25,7 @@ auto createUniqueShmName() -> std::string {
 }
 
 //-------------------------------------------------------------------------------------------------
-[[maybe_unused]] auto createRandomData() -> std::array<std::byte, TEST_SHM_SIZE> {
+auto createRandomData() -> std::array<std::byte, TEST_SHM_SIZE> {
   std::random_device rd;
   std::mt19937 gen(rd());
   const auto range = std::pair<int, int>{ 0, 0xFF };
@@ -141,7 +141,6 @@ TEST_CASE("SharedMemory move semantics", "[SharedMemory]") {
     REQUIRE(result1.has_value());
     REQUIRE(result2.has_value());
 
-    [[maybe_unused]] const auto original_data1 = result1->data();
     const auto original_data2 = result2->data();
 
     // Move assign
