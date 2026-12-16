@@ -3,6 +3,8 @@
 //=================================================================================================
 
 #include <print>
+#include <ranges>
+#include <string>
 #include <vector>
 
 #include "grape/exception.h"
@@ -18,22 +20,22 @@
 namespace {
 // defines a 3 d.o.f position on a plane
 struct Pose {
-  void configure(const grape::script::ConfigTable& table);
-  float x;
-  float y;
-  float rz;
+  static auto fromConfig(const grape::script::ConfigTable& table) -> Pose;
+  float x{};
+  float y{};
+  float rz{};
 };
 
 // defines a mobile robot
 struct Robot {
-  void configure(const grape::script::ConfigTable& table);
+  static auto fromConfig(const grape::script::ConfigTable& table) -> Robot;
   std::string name;
-  Pose pose{};
+  Pose pose;
 };
 
 // defines a cluster of mobile robots
 struct RobotCluster {
-  void configure(const grape::script::ConfigTable& table);
+  static auto fromConfig(const grape::script::ConfigTable& table) -> RobotCluster;
   std::string name;
   std::vector<Robot> members;
 };
@@ -54,9 +56,7 @@ auto main(int argc, const char* argv[]) -> int {
   (void)argv;
   try {
     const auto script = grape::script::ConfigScript(std::string(CONFIG));
-    const auto table = script.table();
-    RobotCluster robot_cluster;
-    robot_cluster.configure(table);
+    const auto robot_cluster = RobotCluster::fromConfig(script.table());
     std::println("Cluster '{}' has following robots:", robot_cluster.name);
     for (const auto& robot : robot_cluster.members) {
       const auto pose = robot.pose;
@@ -70,37 +70,32 @@ auto main(int argc, const char* argv[]) -> int {
 }
 
 //-------------------------------------------------------------------------------------------------
-void Pose::configure(const grape::script::ConfigTable& table) {
-  x = table.readOrThrow<float>("x");
-  y = table.readOrThrow<float>("y");
-  rz = table.readOrThrow<float>("rz");
+auto Pose::fromConfig(const grape::script::ConfigTable& table) -> Pose {
+  return {
+    .x = table.readOrThrow<float>("x"),
+    .y = table.readOrThrow<float>("y"),
+    .rz = table.readOrThrow<float>("rz"),
+  };
 }
 
 //-------------------------------------------------------------------------------------------------
-void Robot::configure(const grape::script::ConfigTable& table) {
-  name = table.readOrThrow<std::string>("name");
-  const auto pose_tab = table.read<grape::script::ConfigTable>("pose");
-  if (not pose_tab.has_value()) {
-    grape::panic(std::format("Key 'pose' {}", toString(pose_tab.error())));
-  }
-  pose.configure(pose_tab.value());
+auto Robot::fromConfig(const grape::script::ConfigTable& table) -> Robot {
+  return {
+    .name = table.readOrThrow<std::string>("name"),
+    .pose = Pose::fromConfig(table.readOrThrow<grape::script::ConfigTable>("pose")),
+  };
 }
 
 //-------------------------------------------------------------------------------------------------
-void RobotCluster::configure(const grape::script::ConfigTable& table) {
-  name = table.readOrThrow<std::string>("cluster_name");
-  const auto members_res = table.read<grape::script::ConfigTable>("members");
-  if (not members_res.has_value()) {
-    grape::panic(std::format("Key 'members' {}", toString(members_res.error())));
-  }
-  const auto& members_table = members_res.value();
-  const auto sz = members_table.size();
-  members.resize(sz);
-  for (size_t i = 0; i < sz; ++i) {
-    const auto robot_res = members_table.read<grape::script::ConfigTable>(i);
-    if (not robot_res.has_value()) {
-      grape::panic(std::format("Robot({}) {}", i, toString(robot_res.error())));
-    }
-    members.at(i).configure(robot_res.value());
-  }
+auto RobotCluster::fromConfig(const grape::script::ConfigTable& table) -> RobotCluster {
+  using grape::script::ConfigTable;
+  const auto members_table = table.readOrThrow<ConfigTable>("members");
+  const auto read_robot = [&members_table](auto index) {
+    return Robot::fromConfig(members_table.readOrThrow<ConfigTable>(index));
+  };
+  return {
+    .name = table.readOrThrow<std::string>("cluster_name"),
+    .members = std::views::iota(0UZ, members_table.size()) | std::views::transform(read_robot) |
+               std::ranges::to<std::vector<Robot>>(),
+  };
 }
