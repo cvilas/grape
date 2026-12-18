@@ -112,26 +112,55 @@ TEST_CASE("Failed creation removes the shared memory object", "[SharedMemory]") 
 }
 
 //-------------------------------------------------------------------------------------------------
-TEST_CASE("A lock is held by one open region until it closes", "[SharedMemory]") {
+TEST_CASE("A region has one owner until it closes", "[SharedMemory]") {
   const auto test_shm_name = createUniqueShmName();
-  auto owner = ShMem::create(test_shm_name, TEST_SHM_SIZE, ShMem::Access::ReadWrite);
-  auto other = ShMem::open(test_shm_name, ShMem::Access::ReadWrite);
-  const auto observer = ShMem::open(test_shm_name, ShMem::Access::ReadOnly);
-  REQUIRE(owner.has_value());
-  REQUIRE(other.has_value());
-  REQUIRE(observer.has_value());
+  REQUIRE_FALSE(ShMem::own(test_shm_name, ShMem::IfAbsent::Fail));
 
-  REQUIRE_FALSE(observer->isLocked());
-  REQUIRE(owner->tryLock());
-  REQUIRE(observer->isLocked());     // read-only regions can see the lock
+  auto owner = ShMem::own(test_shm_name, ShMem::IfAbsent::Create);
+  REQUIRE(owner.has_value());
+  REQUIRE(owner->data().empty());
+  REQUIRE_FALSE(ShMem::open(test_shm_name, ShMem::Access::ReadOnly));  // not until sized
+  REQUIRE(owner->allocate(TEST_SHM_SIZE));
+  REQUIRE(owner->data().size_bytes() == TEST_SHM_SIZE);
+  REQUIRE_FALSE(owner->allocate(TEST_SHM_SIZE));  // sized once
+
+  const auto observer = ShMem::open(test_shm_name, ShMem::Access::ReadOnly);
+  REQUIRE(observer.has_value());
+  REQUIRE(observer->isLocked());     // read-only regions can see the owner
   REQUIRE_FALSE(owner->isLocked());  // a region's own lock does not count
-  REQUIRE_FALSE(other->tryLock());
+  REQUIRE_FALSE(ShMem::own(test_shm_name, ShMem::IfAbsent::Create));
 
   owner->close();  // as when the owning process exits
   REQUIRE_FALSE(observer->isLocked());
-  REQUIRE(other->tryLock());
+  auto next = ShMem::own(test_shm_name, ShMem::IfAbsent::Fail);
+  REQUIRE(next.has_value());
+  REQUIRE(next->data().size_bytes() == TEST_SHM_SIZE);
 
   std::ignore = ShMem::remove(test_shm_name);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("An owner unlinks its own region only", "[SharedMemory]") {
+  const auto test_shm_name = createUniqueShmName();
+  auto first = ShMem::own(test_shm_name, ShMem::IfAbsent::Create);
+  REQUIRE(first.has_value());
+  REQUIRE(first->unlink());
+  REQUIRE_FALSE(ShMem::exists(test_shm_name));
+
+  // The name goes to another region, while the first is still open and locked
+  auto second = ShMem::own(test_shm_name, ShMem::IfAbsent::Create);
+  REQUIRE(second.has_value());
+  REQUIRE_FALSE(first->unlink());  // must not remove the second
+  REQUIRE(ShMem::exists(test_shm_name));
+
+  // Regions opened, not owned, cannot unlink or allocate
+  REQUIRE(second->allocate(TEST_SHM_SIZE));
+  auto opened = ShMem::open(test_shm_name, ShMem::Access::ReadWrite);
+  REQUIRE(opened.has_value());
+  REQUIRE_FALSE(opened->unlink());
+  REQUIRE(ShMem::exists(test_shm_name));
+
+  REQUIRE(second->unlink());
 }
 
 //-------------------------------------------------------------------------------------------------
