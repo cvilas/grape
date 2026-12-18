@@ -2,6 +2,7 @@
 // Copyright (C) 2026 GRAPE Contributors
 //=================================================================================================
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -87,6 +88,8 @@ struct Sources {
   double imu_outage_end{ -1. };         //!< (s)
   double baro_step{ 0. };               //!< Added to barometer readings from baro_step_start (m)
   double baro_step_start{ -1. };        //!< (s)
+  double gnss_jump{ 0. };               //!< Added north to GNSS positions from gnss_jump_start (m)
+  double gnss_jump_start{ -1. };        //!< (s)
   bool poisoned{ false };               //!< Push a non-finite copy of every sample before it
   double mag_disturbance{ 0. };         //!< Added to the body-z magnetometer reading, over (T):
   double mag_disturbance_start{ -1. };  //!< (s)
@@ -116,7 +119,11 @@ auto fly(const ekf::SimulationConfig& sim_config, const ekf::Config& config, dou
     }
     const auto in_outage = (now >= sources.gnss_outage_start) && (now < sources.gnss_outage_end);
     if (samples.gnss && !in_outage) {
-      push(*samples.gnss);
+      auto gnss = *samples.gnss;
+      if (now >= sources.gnss_jump_start) {
+        gnss.position = ekf::displace(gnss.position, Vec3{ sources.gnss_jump, 0., 0. });
+      }
+      push(gnss);
     }
     if (samples.gnss_heading && sources.gnss_heading && !in_outage) {
       push(*samples.gnss_heading);
@@ -456,6 +463,31 @@ TEST_CASE("The height reference recovers from a step in its reading", "[ekf][est
                        [](const Errors& /*err*/) {});
   CHECK(est.status().baro.resets == 1);
   CHECK(est.status().baro.fusing);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("A GNSS position jump resets position only", "[ekf][estimator]") {
+  // Velocity keeps agreeing, and keeps fusing, while position is rejected. When position times out
+  // it alone is reset: velocity keeps its estimate and its uncertainty.
+  const auto sim = ekf::SimulationConfig{};
+  const auto config = ekf::test::matchingConfig(sim);
+  static constexpr auto JUMP_START = 30.;  // s
+  auto velocity_std_before = 0.;
+  auto velocity_std_after = 0.;
+  const auto est = fly(sim, config, 50., { .gnss_jump = 50., .gnss_jump_start = JUMP_START },
+                       [&](const Errors& err) {
+                         const auto std = std::hypot(err.velocity_std(0), err.velocity_std(1));
+                         if (err.time < JUMP_START) {
+                           velocity_std_before = std;
+                         } else {
+                           velocity_std_after = std::max(velocity_std_after, std);
+                         }
+                       });
+  const auto& status = est.status();
+  CHECK(status.gnss_position.resets == 1);
+  CHECK(status.gnss_velocity.resets == 0);
+  CHECK(status.gnss_position.fusing);
+  CHECK(velocity_std_after < 1.1 * velocity_std_before);
 }
 
 //-------------------------------------------------------------------------------------------------

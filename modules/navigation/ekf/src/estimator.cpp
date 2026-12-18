@@ -379,7 +379,8 @@ void Estimator::controlGnss() {
     // First fix: set position, velocity and altitude to it. This fixes the altitude datum to the
     // ellipsoid: a barometer reference keeps its offset from here on. GNSS height is absolute, so
     // its offset from this altitude is zero; exactly so when it is the reference.
-    resetHorizontal(*sample, position_var, velocity_var);
+    resetHorizontalPosition(*sample, position_var);
+    resetVelocity(*sample, velocity_var);
     resetAltitude(altitude(state_, sample->position.altitude, antenna, height_var), gnss_height_);
     gnss_height_.offset.reset(0., gnss_height_.reference ? 0. : height_var);
     gnss_height_.initialised = true;
@@ -394,14 +395,17 @@ void Estimator::controlGnss() {
       !recentlyFused(status_.gnss_velocity)) {
     // Rejected for longer than the timeout: trust GNSS again. The reset takes position from this
     // sample too: fusing it as well would count the one measurement twice.
-    resetHorizontal(*sample, position_var, velocity_var);
+    resetHorizontalPosition(*sample, position_var);
+    resetVelocity(*sample, velocity_var);
     ++status_.gnss_velocity.resets;
   } else {
     const auto position_obs =
         gnssHorizontalPosition(state_, sample->position, antenna, position_var);
     if (!fuseAndApply(position_obs, cfg.position_gate, ALL_STATES, status_.gnss_position) &&
         !recentlyFused(status_.gnss_position)) {
-      resetHorizontal(*sample, position_var, velocity_var);
+      // Velocity was just fused, or rejected but recently fused: it keeps its estimate and the
+      // correlations that fusion made. Resetting it from this sample would use it twice.
+      resetHorizontalPosition(*sample, position_var);
       ++status_.gnss_position.resets;
     }
   }
@@ -616,28 +620,31 @@ void Estimator::resetBlock(StateBlock block, double variance) {
 
 //-------------------------------------------------------------------------------------------------
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-void Estimator::resetHorizontal(const GnssSample& sample, double position_variance,
-                                double velocity_variance) {
-  const auto c_nb = rotation(state_);
+// The IMU's position and velocity follow from the antenna's through a lever arm that attitude (and,
+// for velocity, gyro bias) rotates: the resets below inherit that uncertainty, and its correlations
+void Estimator::resetHorizontalPosition(const GnssSample& sample, double variance) {
   const auto& antenna = config_.gnss.antenna.coordinates();
   // The IMU is at the antenna minus the lever arm
-  const auto imu_position = displace(sample.position, -(c_nb * antenna));
+  const auto imu_position = displace(sample.position, -(rotation(state_) * antenna));
   state_.position.latitude = imu_position.latitude;
   state_.position.longitude = imu_position.longitude;
-  state_.velocity = sample.velocity.coordinates() - (c_nb * linalg::cross(angular_rate_, antenna));
-  // The IMU's position and velocity follow from the antenna's through a lever arm that attitude
-  // (and, for velocity, gyro bias) rotates: they inherit that uncertainty, and its correlations
-  const auto position_obs =
-      gnssHorizontalPosition(state_, sample.position, antenna, position_variance);
-  for (auto axis = 0UZ; axis < position_obs.size(); ++axis) {
-    resetToObservation(covariance_, state::POSITION.index + axis, position_obs.at(axis));
-  }
-  const auto velocity_obs = gnssVelocity(state_, sample.velocity.coordinates(), antenna,
-                                         angular_rate_, velocity_variance);
-  for (auto axis = 0UZ; axis < velocity_obs.size(); ++axis) {
-    resetToObservation(covariance_, state::VELOCITY.index + axis, velocity_obs.at(axis));
+  const auto obs = gnssHorizontalPosition(state_, sample.position, antenna, variance);
+  for (auto axis = 0UZ; axis < obs.size(); ++axis) {
+    resetToObservation(covariance_, state::POSITION.index + axis, obs.at(axis));
   }
   status_.gnss_position.last_fused = status_.fusion_time;
+}
+
+//-------------------------------------------------------------------------------------------------
+void Estimator::resetVelocity(const GnssSample& sample, double variance) {
+  const auto& antenna = config_.gnss.antenna.coordinates();
+  state_.velocity =
+      sample.velocity.coordinates() - (rotation(state_) * linalg::cross(angular_rate_, antenna));
+  const auto obs =
+      gnssVelocity(state_, sample.velocity.coordinates(), antenna, angular_rate_, variance);
+  for (auto axis = 0UZ; axis < obs.size(); ++axis) {
+    resetToObservation(covariance_, state::VELOCITY.index + axis, obs.at(axis));
+  }
   status_.gnss_velocity.last_fused = status_.fusion_time;
 }
 
