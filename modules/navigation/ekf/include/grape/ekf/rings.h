@@ -96,13 +96,15 @@ auto createWriter(std::string_view name = Ring<T>::NAME) -> std::expected<spmcq:
 }
 
 //-------------------------------------------------------------------------------------------------
-/// Checks that a connected ring carries frames of type T
+/// Checks that a connected ring carries frames of type T: its tag, and its frame length, which
+/// read() relies on whatever the tag says
 /// @return The reader, or an error if the ring carries another format
 template <Frame T>
 auto checkFormat(spmcq::Reader&& reader, std::string_view name = Ring<T>::NAME)
     -> std::expected<spmcq::Reader, Error> {
   const auto tag = formatTag<T>();
-  if (!std::ranges::equal(reader.metadata(), std::as_bytes(std::span{ tag }))) {
+  if (!std::ranges::equal(reader.metadata(), std::as_bytes(std::span{ tag })) ||
+      (reader.config().frame_length != sizeof(T))) {
     return std::unexpected(Error{ "'", name, "' carries another format than ", tag });
   }
   return std::move(reader);
