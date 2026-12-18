@@ -44,8 +44,52 @@ struct Control {
   std::uint64_t metadata_length{};
   std::uint64_t frames_offset{};
   std::uint64_t magic{};
-  static constexpr auto MAGIC = 0x00465542434D5053U;  //!< "SPMCBUF\0";
+  std::uint64_t retired{};  //!< Non-zero once replaced by an incompatible ring of the same name
+  static constexpr auto MAGIC = 0x00325542434D5053U;  //!< "SPMCBU2\0": layout version 2
 };
+
+//-------------------------------------------------------------------------------------------------
+/// @return true if an existing region holds a ring that the writer can continue: initialised, not
+/// retired, with the same configuration, metadata and layout
+auto isCompatible(std::span<const std::byte> shm, const grape::spmcq::Config& config,
+                  std::span<const std::byte> metadata, std::size_t frames_offset) -> bool {
+  if (shm.size_bytes() < frames_offset + (config.frame_length * config.num_frames)) {
+    return false;
+  }
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  const auto* ctrl = reinterpret_cast<const Control*>(shm.data());
+  return (ctrl->magic == Control::MAGIC) && (ctrl->retired == 0U) &&
+         (ctrl->config.frame_length == config.frame_length) &&
+         (ctrl->config.num_frames == config.num_frames) && (ctrl->frames_offset == frames_offset) &&
+         (ctrl->metadata_length == metadata.size_bytes()) &&
+         std::ranges::equal(shm.subspan(sizeof(Control), metadata.size_bytes()), metadata);
+}
+
+//-------------------------------------------------------------------------------------------------
+/// Writes the control block and metadata of a new, zero-filled ring, then marks it ready for
+/// readers: magic stays zero until then.
+void initialise(std::span<std::byte> shm, const grape::spmcq::Config& config,
+                std::span<const std::byte> metadata, std::size_t frames_offset) {
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  auto* ctrl = reinterpret_cast<Control*>(shm.data());
+  ctrl->config = config;
+  ctrl->write_count = 0U;
+  ctrl->metadata_length = metadata.size_bytes();
+  ctrl->frames_offset = frames_offset;
+  ctrl->retired = 0U;
+  std::ranges::copy(metadata, shm.subspan(sizeof(Control)).begin());
+  std::atomic_ref<std::uint64_t>(ctrl->magic).store(Control::MAGIC, std::memory_order_release);
+}
+
+//-------------------------------------------------------------------------------------------------
+/// Tells readers still mapping a ring that it will receive no more frames
+void retire(std::span<std::byte> shm) {
+  if (shm.size_bytes() >= sizeof(Control)) {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    auto* ctrl = reinterpret_cast<Control*>(shm.data());
+    std::atomic_ref<std::uint64_t>(ctrl->retired).store(1U, std::memory_order_release);
+  }
+}
 
 static_assert(offsetof(Control, write_count) == 0U);  // ensure alignment for atomic_ref
 static_assert(std::is_trivially_copyable_v<Control>);
@@ -78,51 +122,55 @@ auto Writer::create(std::string_view name, const Config& config,
   const auto preamble_len = control_len + metadata_len;
   const auto frames_offset = alignUp(preamble_len, std::hardware_destructive_interference_size);
   const auto shm_len = frames_offset + data_size;
-  auto maybe_shm = SharedMemory::create(shm_name, shm_len, SharedMemory::Access::ReadWrite);
-  if (not maybe_shm) {
-    if (SharedMemory::exists(shm_name)) {
-      return std::unexpected{ Error{ std::format("'{}' already exists", shm_name) } };
+
+  // The ring outlives its writer, so that readers survive a writer restart. The writer is the
+  // owner of the ring's shared memory, which it stays until it exits, however it exits. Each retry
+  // follows the replacement of an incompatible ring.
+  while (true) {
+    auto owned = SharedMemory::own(shm_name, SharedMemory::IfAbsent::Create);
+    if (not owned) {
+      return std::unexpected{ Error{ std::format("'{}': {}", shm_name, owned.error().message()) } };
     }
-    return std::unexpected{ maybe_shm.error() };
+    if (owned->data().empty()) {
+      // New, or its creator died before sizing it: no reader can have connected to it
+      if (auto allocated = owned->allocate(shm_len); not allocated) {
+        return std::unexpected{ allocated.error() };
+      }
+      initialise(owned->data(), config, metadata, frames_offset);
+    } else if (not isCompatible(owned->data(), config, metadata, frames_offset)) {
+      // Readers still mapping it learn from the flag that it is replaced. One that its creator died
+      // initialising has no readers: they refuse a ring until it is ready.
+      retire(owned->data());
+      if (auto unlinked = owned->unlink(); not unlinked) {
+        return std::unexpected{ unlinked.error() };
+      }
+      continue;
+    }
+    // Write to it. In a ring continued, a frame being written when the last writer died was never
+    // counted: readers never accept it, and it is overwritten next.
+    const auto shm = owned->data();
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    auto* ctrl = reinterpret_cast<Control*>(shm.data());
+    auto impl = std::make_unique<Writer::Impl>(std::move(owned.value()));
+    return Writer{ std::move(impl), config, shm.subspan(frames_offset, data_size),
+                   &ctrl->write_count };
   }
-
-  // initialise the shared memory region
-  auto impl = std::make_unique<Writer::Impl>(std::move(maybe_shm.value()));
-  const auto shm = impl->data();
-
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* ctrl = reinterpret_cast<Control*>(shm.data());
-
-  ctrl->magic = 0U;  // Will be set when the region is ready for readers
-  ctrl->config = config;
-  ctrl->write_count = 0U;
-  ctrl->metadata_length = metadata_len;
-  ctrl->frames_offset = frames_offset;
-
-  // copy metadata into the buffer immediately after the control block
-  std::ranges::copy(metadata, shm.subspan(control_len).begin());
-
-  // Mark as ready for readers
-  std::atomic_ref<std::uint64_t>(ctrl->magic).store(Control::MAGIC, std::memory_order_release);
-
-  // cache pointers to hot-path data
-  auto* const write_count_ptr = &ctrl->write_count;
-  const auto frames = shm.subspan(frames_offset);
-
-  return Writer{ std::string{ name }, std::move(impl), config, frames, write_count_ptr };
 }
 
 //-------------------------------------------------------------------------------------------------
-Writer::~Writer() {
-  if (impl_ == nullptr) {
-    return;  // moved-from state, nothing to clean up
+auto Writer::remove(std::string_view name) -> std::expected<void, Error> {
+  // Owning it excludes a writer, alive or starting, until it is unlinked
+  const auto shm_name = shmName(name);
+  auto owned = SharedMemory::own(shm_name, SharedMemory::IfAbsent::Fail);
+  if (not owned) {
+    return std::unexpected{ Error{ std::format("'{}': {}", shm_name, owned.error().message()) } };
   }
-  try {
-    std::ignore = SharedMemory::remove(shmName(name_));
-  } catch (...) {
-    grape::Exception::print();
-  }
+  retire(owned->data());
+  return owned->unlink();
 }
+
+//-------------------------------------------------------------------------------------------------
+Writer::~Writer() = default;
 
 //-------------------------------------------------------------------------------------------------
 // Defined here rather than defaulted in the header, where Impl is incomplete
@@ -130,10 +178,9 @@ Writer::Writer(Writer&& other) noexcept = default;
 auto Writer::operator=(Writer&& other) noexcept -> Writer& = default;
 
 //-------------------------------------------------------------------------------------------------
-Writer::Writer(std::string name, std::unique_ptr<Impl> impl, const Config& config,
-               std::span<std::byte> frames, std::uint64_t* write_count_ptr)
-  : name_(std::move(name))
-  , impl_{ std::move(impl) }
+Writer::Writer(std::unique_ptr<Impl> impl, const Config& config, std::span<std::byte> frames,
+               std::uint64_t* write_count_ptr)
+  : impl_{ std::move(impl) }
   , config_{ config }
   , frames_{ frames }
   , write_count_ptr_{ write_count_ptr } {
@@ -166,6 +213,9 @@ auto Reader::connect(std::string_view name) -> std::expected<Reader, Error> {
   if (magic != Control::MAGIC) {
     return std::unexpected{ Error{ std::format("'{}' is not ready", name) } };
   }
+  if (std::atomic_ref<std::uint64_t>(ctrl->retired).load(std::memory_order_acquire) != 0U) {
+    return std::unexpected{ Error{ std::format("'{}' is retired: connect again", name) } };
+  }
   const auto& config = ctrl->config;
   const auto frames_len = config.frame_length * config.num_frames;
   const auto expected_size = ctrl->frames_offset + frames_len;
@@ -184,7 +234,7 @@ auto Reader::connect(std::string_view name) -> std::expected<Reader, Error> {
   auto* const write_count_ptr = &ctrl->write_count;
   const auto frames = shm.subspan(ctrl->frames_offset, frames_len);
 
-  return Reader{ std::move(impl), config, metadata, frames, write_count_ptr };
+  return Reader{ std::move(impl), config, metadata, frames, write_count_ptr, &ctrl->retired };
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -198,15 +248,17 @@ auto Reader::metadata() const -> std::span<const std::byte> {
 }
 
 //-------------------------------------------------------------------------------------------------
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 Reader::Reader(std::unique_ptr<Impl> impl, const Config& config,
-               // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
                std::span<const std::byte> metadata, std::span<const std::byte> frames,
-               const std::uint64_t* write_count_ptr)
+               const std::uint64_t* write_count_ptr, const std::uint64_t* retired_ptr)
+  // NOLINTEND(bugprone-easily-swappable-parameters)
   : impl_{ std::move(impl) }
   , config_{ config }
   , metadata_{ metadata }
   , frames_{ frames }
-  , write_count_ptr_{ write_count_ptr } {
+  , write_count_ptr_{ write_count_ptr }
+  , retired_ptr_{ retired_ptr } {
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -216,6 +268,18 @@ Reader::~Reader() = default;
 // Defined here rather than defaulted in the header, where Impl is incomplete
 Reader::Reader(Reader&& other) noexcept = default;
 auto Reader::operator=(Reader&& other) noexcept -> Reader& = default;
+
+//-------------------------------------------------------------------------------------------------
+auto Reader::hasWriter() const -> bool {
+  return impl_->isLocked();
+}
+
+//-------------------------------------------------------------------------------------------------
+auto Reader::isRetired() const -> bool {
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+  const auto retired = std::atomic_ref<std::uint64_t>{ *const_cast<std::uint64_t*>(retired_ptr_) };
+  return retired.load(std::memory_order_acquire) != 0U;
+}
 
 //-------------------------------------------------------------------------------------------------
 auto Reader::exists(std::string_view name) -> bool {
