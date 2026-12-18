@@ -192,7 +192,8 @@ offset), accelerometer scale and misalignment, and the sensor-to-body rotations.
 arm and the antenna baseline in the body frame.
 
 Cost: the example simulates and estimates a 120 s flight (12,000 filter steps, 48,000 IMU samples)
-in 0.1 s on an AMD Ryzen AI Max+ 395, under 9 µs per filter step including the simulator. A
+in 0.14 s on an AMD Ryzen AI Max+ 395, about 12 µs per filter step including the simulator and an
+output at every IMU sample. A
 Cortex-A76 is a few times slower: expect well under 1% of one core at 100 Hz. Memory is fixed at
 construction: about 25 kB, mostly sample buffers.
 

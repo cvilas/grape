@@ -230,9 +230,47 @@ TEST_CASE("The fusion horizon trails the newest IMU sample by max_delay", "[ekf]
   const auto estimate = est.estimate();
   REQUIRE(estimate.has_value());
   const auto newest = estimate->time;  // NOLINT(bugprone-unchecked-optional-access)
+  // The estimate is at the newest raw sample: up to a filter period past the newest filter sample,
+  // which the horizon trails by less than max_delay plus one filter period
   const auto lag = ekf::Seconds{ newest - est.status().fusion_time };
   CHECK(lag >= config.max_delay);
-  CHECK(lag < config.max_delay + config.imu.filter_period);
+  CHECK(lag < config.max_delay + (2. * config.imu.filter_period));
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("The estimate follows every raw IMU sample, not only filter periods",
+          "[ekf][estimator]") {
+  // 400 Hz IMU, 100 Hz filter: three of every four raw samples do not complete a filter period
+  const auto sim_config = ekf::SimulationConfig{};
+  const auto config = ekf::test::matchingConfig(sim_config);
+  REQUIRE(sim_config.imu_period < config.imu.filter_period);
+  auto sim = ekf::Simulator{ sim_config };
+  auto estimator = ekf::Estimator::create(config);
+  REQUIRE(estimator.has_value());
+  auto estimates = 0;
+  auto behind = 0;
+  while (ekf::Seconds{ sim.time() - ekf::Simulator::startTime() }.count() < 20.) {
+    const auto samples = sim.next();
+    if (samples.gnss) {
+      estimator->push(*samples.gnss);
+    }
+    if (samples.gnss_heading) {
+      estimator->push(*samples.gnss_heading);
+    }
+    if (samples.baro) {
+      estimator->push(*samples.baro);
+    }
+    if (samples.mag) {
+      estimator->push(*samples.mag);
+    }
+    static_cast<void>(estimator->push(samples.imu));
+    if (const auto est = estimator->estimate()) {
+      ++estimates;
+      behind += (est->time == samples.imu.time) ? 0 : 1;
+    }
+  }
+  CHECK(estimates > 1000);
+  CHECK(behind == 0);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -383,9 +421,14 @@ TEST_CASE("GNSS corrects the estimate after a gap in IMU data", "[ekf][estimator
                            CHECK(std::hypot(err.position(0), err.position(1)) < 1.);
                          }
                        });
-  // Velocity, rejected first, resets position too
-  CHECK(est.status().gnss_velocity.resets > 0);
-  CHECK(est.status().gnss_heading.resets > 0);
+  // Velocity, rejected first, resets position too. That sample's position is then not fused as
+  // well: it would count twice. Every other GNSS sample is either fused or rejected for both.
+  const auto& status = est.status();
+  CHECK(status.gnss_velocity.resets > 0);
+  CHECK(status.gnss_heading.resets > 0);
+  REQUIRE(status.numerical_failures == 0);
+  CHECK(status.gnss_position.fused + status.gnss_position.rejected ==
+        status.gnss_velocity.fused + status.gnss_velocity.rejected - status.gnss_velocity.resets);
 }
 
 //-------------------------------------------------------------------------------------------------

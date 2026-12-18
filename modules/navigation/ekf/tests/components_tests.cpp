@@ -78,9 +78,11 @@ TEST_CASE("ImuDownSampler preserves rotation and velocity change", "[ekf][imu_do
   auto count = 0;
   while (!out) {
     ++count;
-    out = down_sampler.push(ekf::ImuSample::fromRates(
-        at(count * 2), RAW_DT, linalg::Vector3<ekf::Body>{ Vec3{ 0., 0., RATE } },
-        linalg::Vector3<ekf::Body>{ Vec3{ ACCEL, 0., 0. } }));
+    out = down_sampler.push(
+        ekf::ImuSample::fromRates(at(count * 2), RAW_DT,
+                                  linalg::Vector3<ekf::Body>{ Vec3{ 0., 0., RATE } },
+                                  linalg::Vector3<ekf::Body>{ Vec3{ ACCEL, 0., 0. } }),
+        Vec3{});
   }
   CHECK(count == 4);
   const auto period = out->delta_time.count();
@@ -91,6 +93,45 @@ TEST_CASE("ImuDownSampler preserves rotation and velocity change", "[ekf][imu_do
   checkNear(out->delta_velocity.coordinates(),
             Vec3{ std::sin(angle), 1. - std::cos(angle), 0. } * (ACCEL / RATE), 2e-5);
 }
+
+//-------------------------------------------------------------------------------------------------
+// NOLINTBEGIN(bugprone-unchecked-optional-access)
+TEST_CASE("ImuDownSampler does not turn gyro bias into acceleration", "[ekf][imu_down_sampler]") {
+  // A still, level IMU whose roll gyro reads a known bias. The body does not turn, so gravity's
+  // reaction stays on body z: rotating the velocity increments by the measured angle would tilt it
+  // into a false lateral acceleration of about g x bias x period / 2. (Not fromRates(): it takes
+  // its rate as the body's, and would turn the bias into rotation within each sample.)
+  static constexpr auto GRAVITY = 9.80665;  // m/s²
+  static constexpr auto RAW_DT = Seconds{ 0.0025 };
+  const auto bias = Vec3{ 0.1, 0., 0. };  // rad/s
+  const auto still = [&bias](int ms) {
+    return ekf::ImuSample{
+      .time = at(ms),
+      .delta_time = RAW_DT,
+      .delta_angle = linalg::Vector3<ekf::Body>{ bias * RAW_DT.count() },
+      .delta_velocity = linalg::Vector3<ekf::Body>{ Vec3{ 0., 0., -GRAVITY * RAW_DT.count() } },
+    };
+  };
+  auto down_sampler = ekf::ImuDownSampler{ Seconds{ 0.01 } };
+  CHECK_FALSE(down_sampler.pending().has_value());
+  CHECK_FALSE(down_sampler.push(still(2), bias).has_value());
+  CHECK_FALSE(down_sampler.push(still(4), bias).has_value());
+
+  // Half way, the period so far, as it would be emitted
+  const auto partial = down_sampler.pending();
+  REQUIRE(partial.has_value());
+  CHECK(partial->time == at(4));
+  CHECK(partial->delta_time.count() == Approx(0.005));
+
+  CHECK_FALSE(down_sampler.push(still(6), bias).has_value());
+  const auto out = down_sampler.push(still(8), bias);
+  REQUIRE(out.has_value());
+  CHECK_FALSE(down_sampler.pending().has_value());
+  const auto period = out->delta_time.count();
+  checkNear(out->delta_angle.coordinates(), bias * period, 1e-12);  // as measured
+  checkNear(out->delta_velocity.coordinates(), Vec3{ 0., 0., -GRAVITY * period }, 1e-12);
+}
+// NOLINTEND(bugprone-unchecked-optional-access)
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("HeightBiasEstimator learns a constant offset", "[ekf][height_bias_estimator]") {

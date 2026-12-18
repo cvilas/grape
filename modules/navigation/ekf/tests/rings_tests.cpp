@@ -5,6 +5,7 @@
 #include <chrono>
 #include <format>
 #include <string>
+#include <tuple>
 
 #include "catch2/catch_test_macros.hpp"
 #include "catch2/matchers/catch_matchers_floating_point.hpp"
@@ -26,8 +27,24 @@ auto uniqueName() -> std::string {
 }
 
 //-------------------------------------------------------------------------------------------------
+/// A unique ring name. Rings outlive their writers, so the ring is removed when this goes out of
+/// scope, even if a check fails; declare it before the writer.
+struct TestRing {
+  std::string name = uniqueName();
+  TestRing() = default;
+  ~TestRing() {
+    std::ignore = grape::spmcq::Writer::remove(name);
+  }
+  TestRing(const TestRing&) = delete;
+  TestRing(TestRing&&) = delete;
+  auto operator=(const TestRing&) -> TestRing& = delete;
+  auto operator=(TestRing&&) -> TestRing& = delete;
+};
+
+//-------------------------------------------------------------------------------------------------
 TEST_CASE("Frames cross a ring intact and in order", "[ekf][rings]") {
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   auto writer = rings::createWriter<ekf::BaroSample>(name);
   REQUIRE(writer.has_value());
   auto reader = rings::connectReader<ekf::BaroSample>(name);
@@ -49,7 +66,8 @@ TEST_CASE("Frames cross a ring intact and in order", "[ekf][rings]") {
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("A reader lapped by the writer reports lost frames", "[ekf][rings]") {
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   auto writer = rings::createWriter<ekf::BaroSample>(name);
   REQUIRE(writer.has_value());
   auto reader = rings::connectReader<ekf::BaroSample>(name);
@@ -63,7 +81,8 @@ TEST_CASE("A reader lapped by the writer reports lost frames", "[ekf][rings]") {
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("A reader of another frame type is refused", "[ekf][rings]") {
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   const auto writer = rings::createWriter<ekf::BaroSample>(name);
   REQUIRE(writer.has_value());
   CHECK_FALSE(rings::connectReader<ekf::MagSample>(name).has_value());
