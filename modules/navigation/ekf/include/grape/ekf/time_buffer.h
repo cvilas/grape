@@ -26,11 +26,13 @@ template <typename Sample, std::size_t Capacity>
 class TimeBuffer {
 public:
   /// Appends a sample.
-  /// @return false, and the sample is discarded, unless it is newer than the newest sample held
+  /// @return false, and the sample is discarded, unless it is newer than every sample pushed
+  /// since construction or clear(), including those already removed
   auto push(const Sample& sample) -> bool {
-    if ((size_ > 0UZ) && !(sample.time > newest().time)) {
+    if (newest_time_ && !(sample.time > *newest_time_)) {
       return false;
     }
+    newest_time_ = sample.time;
     if (size_ == Capacity) {
       static_cast<void>(popOldest());
     }
@@ -82,12 +84,14 @@ public:
   void clear() {
     head_ = 0UZ;
     size_ = 0UZ;
+    newest_time_.reset();
   }
 
 private:
   std::array<Sample, Capacity> samples_{};
   std::size_t head_{ 0UZ };
   std::size_t size_{ 0UZ };
+  std::optional<Timestamp> newest_time_;  //!< Of the newest sample ever pushed
 };
 
 }  // namespace grape::ekf

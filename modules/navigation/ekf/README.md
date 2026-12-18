@@ -16,7 +16,8 @@ design of PX4's EKF2, written to be learnt from and built on.
   Coriolis
 - Delayed fusion horizon, so that each measurement is fused at its own time, with an output
   propagated to the present
-- Sequential, gated, order-invariant Joseph-form updates, with partial ('consider') updates
+- Sequential, gated Joseph-form updates, order-invariant unless masked, with partial ('consider')
+  updates
 - Sensor lever arms, any dual-antenna baseline, barometer and GNSS height references, three
   magnetometer modes
 - No hardware dependencies: drivers fill in plain sample structures in SI units

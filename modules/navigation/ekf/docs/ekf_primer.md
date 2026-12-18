@@ -138,6 +138,14 @@ After each measurement update, the estimated `δx` is **injected** into the nomi
 to zero. So `δx` stays small, and its linearisation stays good. The covariance `P` describes the
 remaining uncertainty about `δx`.
 
+Injection moves the attitude that `δθ` is measured from. Relative to the corrected attitude, the
+remaining error is `Log(Exp(δθ) Exp(-δθ̂))`, which to first order is `G (δθ - δθ̂)` with
+`G = I + ½[δθ̂]x`, so `P ← G P Gᵀ` in its attitude rows and columns (Solà 2017, sections 6.3 and 7).
+`G` differs from `I` only by half the correction: it matters when a large correction, such as a
+first heading from GNSS velocity, rotates the axes of the attitude error. A heading reset turns
+the attitude and the Earth field about down by `R`; their errors, both in NED, turn with them, and
+`P` turns by `R` in those rows and columns.
+
 Why apply the attitude error **on the left** (in NED) rather than on the right (in body)? A left
 error `δθ` has a direct meaning: `δθ_x` and `δθ_y` are tilt errors about north and east, `δθ_z` is
 the heading error. Sensors observe these separately (the accelerometer observes tilt, the
@@ -329,7 +337,8 @@ here instead of corrupting the state. If a sensor is rejected continuously for l
 that sensor observes to it (section 8.4).
 
 All components of an observation are gated against the **prior** before any of them is fused.
-This, and the innovation correction above, make the update independent of the order of components.
+This, and the innovation correction above, make the update independent of the order of components
+(with a mask, see section 6.4).
 PX4 EKF2 made the same change in 2026, following Algorithm 4.1 of a 2025 NASA white paper.
 
 ### 6.4 Partial updates: consider states
@@ -341,10 +350,16 @@ about it, but their values and variances do not change: a Schmidt-Kalman, or "co
 With a masked gain only the Joseph form is valid. The test "Masked states keep their value and
 variance" checks this.
 
+A masked sequential update depends a little on the order of the components: each masked gain is
+sub-optimal given those before it, so the result is not the joint masked update. It is still
+consistent: the Joseph form gives the covariance of the estimate actually produced, in any order.
+PX4 fuses the same way.
+
 ### 6.5 When things go wrong
 
 If `H P Hᵀ` is negative, `P` is no longer a covariance. The update reports `NumericalFailure` and
-changes nothing; the estimator then reinitialises `P`. With double precision, symmetrisation and the
+changes nothing; the estimator then reinitialises `P`. This is checked before gating: a negative
+`S` would make the test ratio negative and look like an outlier. With double precision, symmetrisation and the
 Joseph form, this should not happen; the counter in `Status` would show it.
 
 ## 7. Observation models
@@ -425,7 +440,8 @@ PX4's solution, used here: run the filter **in the past**. IMU samples are buffe
 (state and covariance) is advanced only up to a **fusion horizon** `max_delay` behind the newest
 IMU sample. Aiding samples are buffered with their epoch (time stamp minus the configured sensor
 delay) and fused when the horizon reaches them. Every measurement is then fused at its own time,
-against the state at that time.
+against the state at that time. The horizon is measured in time, not in samples: the down-sampled
+filter period varies with the raw IMU rate (9 ms from 3 ms samples, for a 10 ms target).
 
 ### 8.2 The output predictor
 
@@ -434,6 +450,10 @@ through the buffered IMU samples to the present after every step (`updateOutput(
 and cheap: 20 strapdown steps of a few hundred flops each. PX4 instead runs a complementary filter at
 the IMU rate that tracks the delayed filter, because re-propagating would be too costly on a
 microcontroller.
+
+Only the state is propagated. The reported standard deviations are those at the horizon, as in
+PX4: propagating `P` too would cost 20 covariance predictions per sample, for a position
+uncertainty that grows over 0.2 s by little more than `velocity_std x 0.2 s`.
 
 ### 8.3 Alignment
 

@@ -8,6 +8,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 
 #include "grape/ekf/geodesy.h"
@@ -31,6 +32,64 @@ auto delayed(Sample sample, Seconds delay) -> Sample {
   return sample;
 }
 
+//-------------------------------------------------------------------------------------------------
+/// Every value of a sample must be finite: one NaN would spread through the whole state
+auto isFinite(const Vec3& vec) -> bool {
+  return linalg::detail::isFinite(vec);
+}
+
+auto isFinite(const Geodetic& pos) -> bool {
+  return std::isfinite(pos.latitude) && std::isfinite(pos.longitude) && std::isfinite(pos.altitude);
+}
+
+auto isUsable(const ImuSample& sample) -> bool {
+  return (sample.delta_time.count() > 0.) && std::isfinite(sample.delta_time.count()) &&
+         isFinite(sample.delta_angle.coordinates()) &&
+         isFinite(sample.delta_velocity.coordinates());
+}
+
+auto isUsable(const GnssSample& sample) -> bool {
+  return isFinite(sample.position) && isFinite(sample.velocity.coordinates()) &&
+         std::isfinite(sample.horizontal_accuracy) && std::isfinite(sample.vertical_accuracy) &&
+         std::isfinite(sample.speed_accuracy);
+}
+
+auto isUsable(const GnssHeadingSample& sample) -> bool {
+  return std::isfinite(sample.heading) && std::isfinite(sample.accuracy);
+}
+
+auto isUsable(const BaroSample& sample) -> bool {
+  return std::isfinite(sample.altitude);
+}
+
+auto isUsable(const MagSample& sample) -> bool {
+  return isFinite(sample.field.coordinates());
+}
+
+//-------------------------------------------------------------------------------------------------
+/// P ← T P Tᵀ, where T is the identity except for `mat` in the diagonal 3x3 block of each given
+/// block: the covariance after those blocks' errors are mapped through `mat`. O(n), not O(n³).
+void transformBlocks(Covariance& cov, const Mat3& mat, std::initializer_list<StateBlock> blocks) {
+  for (const auto block : blocks) {  // T P: rows of the block
+    for (auto col = 0UZ; col < state::SIZE; ++col) {
+      const auto rows = mat * Vec3{ cov(block.index, col), cov(block.index + 1UZ, col),
+                                    cov(block.index + 2UZ, col) };
+      for (auto i = 0UZ; i < 3UZ; ++i) {
+        cov(block.index + i, col) = rows(i);
+      }
+    }
+  }
+  for (const auto block : blocks) {  // (T P) Tᵀ: columns of the block
+    for (auto row = 0UZ; row < state::SIZE; ++row) {
+      const auto cols = mat * Vec3{ cov(row, block.index), cov(row, block.index + 1UZ),
+                                    cov(row, block.index + 2UZ) };
+      for (auto i = 0UZ; i < 3UZ; ++i) {
+        cov(row, block.index + i) = cols(i);
+      }
+    }
+  }
+}
+
 /// Gate that accepts everything, for pseudo-measurements
 constexpr auto NO_GATE = std::numeric_limits<double>::infinity();
 
@@ -52,7 +111,12 @@ constexpr auto MAG_FIELD_ONLY_MASK = maskOf(state::MAG_FIELD, state::MAG_BIAS);
 //-------------------------------------------------------------------------------------------------
 auto Estimator::create(const Config& config) -> std::expected<Estimator, Error> {
   return validate(config).and_then([](const Config& valid) -> std::expected<Estimator, Error> {
-    if (std::ceil(valid.max_delay / valid.imu.filter_period) >= static_cast<double>(IMU_CAPACITY)) {
+    // The buffer holds the filter samples within max_delay of the newest. The down-sampler emits
+    // them at up to twice the filter rate (imu_down_sampler.cpp).
+    static constexpr auto MAX_RATE_RATIO = 2.;
+    const auto max_samples =
+        (MAX_RATE_RATIO * std::ceil(valid.max_delay / valid.imu.filter_period)) + 1.;
+    if (max_samples > static_cast<double>(IMU_CAPACITY)) {
       return std::unexpected(Error{ "max_delay / imu.filter_period exceeds IMU buffer capacity" });
     }
     return Estimator{ valid };
@@ -62,8 +126,7 @@ auto Estimator::create(const Config& config) -> std::expected<Estimator, Error> 
 //-------------------------------------------------------------------------------------------------
 Estimator::Estimator(const Config& config)
   : config_(config)
-  , horizon_length_(
-        static_cast<std::size_t>(std::ceil(config.max_delay / config.imu.filter_period)))
+  , max_delay_(std::chrono::duration_cast<Timestamp::duration>(config.max_delay))
   , down_sampler_(config.imu.filter_period)
   , baro_height_{ .offset = HeightBiasEstimator{ config.baro.offset_drift },
                   .reference = config.height_reference == HeightReference::Baro,
@@ -75,13 +138,16 @@ Estimator::Estimator(const Config& config)
 
 //-------------------------------------------------------------------------------------------------
 auto Estimator::push(const ImuSample& sample) -> bool {
-  const auto filter_sample = down_sampler_.push(sample);
+  const auto filter_sample = isUsable(sample) ? down_sampler_.push(sample) : std::nullopt;
   if (!filter_sample || !imu_buffer_.push(*filter_sample)) {
     return false;
   }
-  // The fusion horizon trails the newest sample by horizon_length_ filter periods
+  // The fusion horizon trails the newest sample by at least max_delay, so that a sample delayed
+  // by up to max_delay is still ahead of it when it arrives. Measured in time, not samples:
+  // filter periods vary with the raw IMU rate. The newest sample ends the loop.
+  const auto horizon = filter_sample->time - max_delay_;
   auto stepped = false;
-  if (imu_buffer_.size() > horizon_length_) {
+  while (imu_buffer_.at(0UZ).time <= horizon) {
     if (const auto oldest = imu_buffer_.popOldest()) {
       step(*oldest);
       stepped = true;
@@ -93,28 +159,28 @@ auto Estimator::push(const ImuSample& sample) -> bool {
 
 //-------------------------------------------------------------------------------------------------
 void Estimator::push(const GnssSample& sample) {
-  if (config_.gnss.enabled) {
+  if (config_.gnss.enabled && isUsable(sample)) {
     static_cast<void>(gnss_buffer_.push(delayed(sample, config_.gnss.delay)));
   }
 }
 
 //-------------------------------------------------------------------------------------------------
 void Estimator::push(const GnssHeadingSample& sample) {
-  if (config_.gnss_heading.enabled) {
+  if (config_.gnss_heading.enabled && isUsable(sample)) {
     static_cast<void>(heading_buffer_.push(delayed(sample, config_.gnss_heading.delay)));
   }
 }
 
 //-------------------------------------------------------------------------------------------------
 void Estimator::push(const BaroSample& sample) {
-  if (config_.baro.enabled) {
+  if (config_.baro.enabled && isUsable(sample)) {
     static_cast<void>(baro_buffer_.push(delayed(sample, config_.baro.delay)));
   }
 }
 
 //-------------------------------------------------------------------------------------------------
 void Estimator::push(const MagSample& sample) {
-  if (config_.mag.fusion != MagFusion::Disabled) {
+  if ((config_.mag.fusion != MagFusion::Disabled) && isUsable(sample)) {
     static_cast<void>(mag_buffer_.push(delayed(sample, config_.mag.delay)));
   }
 }
@@ -290,7 +356,8 @@ void Estimator::controlGnss() {
     // ellipsoid: a barometer reference keeps its offset from here on. GNSS height is absolute, so
     // its offset from this altitude is zero; exactly so when it is the reference.
     resetHorizontal(*sample, position_var, velocity_var);
-    resetAltitude(sample->position.altitude + (rotation(state_) * antenna)(2), height_var);
+    resetAltitude(sample->position.altitude + (rotation(state_) * antenna)(2), height_var,
+                  gnss_height_);
     gnss_height_.offset.reset(0., gnss_height_.reference ? 0. : height_var);
     gnss_height_.initialised = true;
     status_.gnss_height.last_fused = status_.fusion_time;
@@ -326,18 +393,20 @@ void Estimator::controlGnssHeading() {
   }
   const auto& cfg = config_.gnss_heading;
   const auto variance = square(std::max(sample->accuracy, cfg.min_std));
+  const auto obs = gnssHeading(state_, sample->heading, cfg.baseline.coordinates(), variance);
+  if (!obs) {
+    return;  // The baseline is tilted near vertical: its azimuth says nothing about heading
+  }
   auto& aid = status_.gnss_heading;
   if (!status_.heading_from_gnss || !recentlyFused(aid)) {
     // First sample, or rejected for too long: align heading to it
-    resetHeading(sample->heading, variance);
+    resetHeading(obs->innovation, variance);
     status_.heading_from_gnss = true;
     aid.last_fused = status_.fusion_time;
     ++aid.resets;
     return;
   }
-  if (const auto obs = gnssHeading(state_, sample->heading, cfg.baseline.coordinates(), variance)) {
-    static_cast<void>(fuseAndApply(std::array{ *obs }, cfg.gate, ALL_STATES, aid));
-  }
+  static_cast<void>(fuseAndApply(std::array{ *obs }, cfg.gate, ALL_STATES, aid));
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -362,7 +431,7 @@ void Estimator::fuseHeight(HeightSource& source, AidStatus& aid, double measured
     if (!altitude_known_) {
       // The first height reading of any source sets the altitude, so the vertical channel is
       // aided from the start. Relative to it, this source's offset is zero by construction.
-      resetAltitude(measured + (rotation(state_) * point_b)(2), variance);
+      resetAltitude(measured + (rotation(state_) * point_b)(2), variance, source);
       source.offset.reset(0., 0.);
     } else {
       // The reference keeps the offset it starts with; the others learn theirs
@@ -380,9 +449,10 @@ void Estimator::fuseHeight(HeightSource& source, AidStatus& aid, double measured
   obs.innovation = raw.innovation - source.offset.bias();
   obs.variance = variance + source.offset.variance();
   if (!fuseAndApply(std::array{ obs }, gate, ALL_STATES, aid) && !recentlyFused(aid)) {
-    // Rejected for too long. The reference resets altitude to itself; others re-learn the offset.
+    // Rejected for too long. The reference resets altitude to itself, keeping its offset; others
+    // re-learn the offset.
     if (source.reference) {
-      resetAltitude(state_.position.altitude + obs.innovation, variance);
+      resetAltitude(state_.position.altitude + obs.innovation, variance, source);
     } else {
       source.offset.reset(raw.innovation, variance + altitude_var);
     }
@@ -482,6 +552,13 @@ auto Estimator::fuseAndApply(std::span<const ScalarObservation> observations, do
 //-------------------------------------------------------------------------------------------------
 void Estimator::applyCorrection(const StateVector& correction) {
   state_ = inject(state_, correction);
+  // δθ was the error of the attitude before the correction. Relative to the corrected attitude it
+  // is δθ' = Log(Exp(δθ) Exp(-δθ̂)) ≈ (I + ½[δθ̂]x)(δθ - δθ̂): carry P over with that Jacobian
+  // (Solà 2017, sections 6.3 and 7)
+  static constexpr auto HALF = 0.5;
+  transformBlocks(covariance_,
+                  linalg::identity<3>() + (skew(block<state::ATTITUDE>(correction)) * HALF),
+                  { state::ATTITUDE });
   // Bias estimates are clamped to physically plausible ranges
   const auto clamp = [](Vec3& vec, double limit) {
     for (auto i = 0UZ; i < 3UZ; ++i) {
@@ -523,25 +600,26 @@ void Estimator::resetHorizontal(const GnssSample& sample, double position_varian
 
 //-------------------------------------------------------------------------------------------------
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-void Estimator::resetHeading(double measured, double variance) {
-  const auto baseline_n = rotation(state_) * config_.gnss_heading.baseline.coordinates();
-  const auto rotation_ned =
-      Vec3{ 0., 0., wrapPi(measured - std::atan2(baseline_n(1), baseline_n(0))) };
+void Estimator::resetHeading(double heading_error, double variance) {
   // Rotate the attitude about down. The Earth field state turns with it, so the magnetometer stays
-  // consistent with the new heading.
+  // consistent with the new heading. Their errors, both resolved in NED, turn too.
+  const auto rotation_ned = Vec3{ 0., 0., heading_error };
+  const auto turn = expMatrix(rotation_ned);
   state_.attitude = linalg::normalized(expQuaternion(rotation_ned) * state_.attitude);
-  state_.mag_field = expMatrix(rotation_ned) * state_.mag_field;
+  state_.mag_field = turn * state_.mag_field;
+  transformBlocks(covariance_, turn, { state::ATTITUDE, state::MAG_FIELD });
   resetBlock(StateBlock{ .index = state::HEADING, .size = 1 }, variance);
 }
 
 //-------------------------------------------------------------------------------------------------
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-void Estimator::resetAltitude(double altitude, double variance) {
-  // Offsets are relative to the altitude (b = z - h): shift them with it. The reference's offset
-  // stays exact by definition. The others inherit the uncertainty of the new altitude.
+void Estimator::resetAltitude(double altitude, double variance, const HeightSource& to) {
+  // Offsets are relative to the altitude (b = z - h): shift them with it, except that of the
+  // source the altitude is reset to, which the new altitude matches. The reference's offset stays
+  // exact by definition. The others inherit the uncertainty of the new altitude.
   const auto shift = state_.position.altitude - altitude;
   for (auto* source : { &baro_height_, &gnss_height_ }) {
-    if (source->initialised) {
+    if (source->initialised && (source != &to)) {
       const auto added = source->reference ? 0. : variance;
       source->offset.reset(source->offset.bias() + shift, source->offset.variance() + added);
     }

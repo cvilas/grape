@@ -57,6 +57,12 @@ TEST_CASE("TimeBuffer keeps samples in time order", "[ekf][time_buffer]") {
   CHECK(popped.value().value == 3);  // NOLINT(bugprone-unchecked-optional-access)
   CHECK(buffer.size() == 1);
   CHECK_FALSE(buffer.popUpTo(at(35)).has_value());
+
+  // Emptied, it still refuses a sample that is not newer than those it had
+  static_cast<void>(buffer.popUpTo(at(40)));
+  CHECK_FALSE(buffer.push({ .time = at(40), .value = 4 }));
+  buffer.clear();
+  CHECK(buffer.push({ .time = at(40), .value = 4 }));
 }
 
 //-------------------------------------------------------------------------------------------------

@@ -31,9 +31,11 @@ struct Estimate {
   Geodetic position;                     //!< Position of the IMU
   linalg::Vector3<Body> gyro_bias;       //!< Estimated gyro bias (rad/s)
   linalg::Vector3<Body> accel_bias;      //!< Estimated accelerometer bias (m/s²)
-  linalg::Vector3<Ned> attitude_std;     //!< 1σ roll-, pitch- and heading-axis errors (rad)
-  linalg::Vector3<Ned> velocity_std;     //!< 1σ velocity error (m/s)
-  linalg::Vector3<Ned> position_std;     //!< 1σ position error (m)
+  // Uncertainty at the fusion horizon, up to max_delay before `time`, as PX4 EKF2 reports it.
+  // Over that interval it grows by little more than velocity_std x max_delay in position.
+  linalg::Vector3<Ned> attitude_std;  //!< 1σ roll-, pitch- and heading-axis errors (rad)
+  linalg::Vector3<Ned> velocity_std;  //!< 1σ velocity error (m/s)
+  linalg::Vector3<Ned> position_std;  //!< 1σ position error (m)
 };
 
 //=================================================================================================
@@ -84,12 +86,14 @@ public:
   /// @return An estimator, or the reason the configuration is invalid
   [[nodiscard]] static auto create(const Config& config) -> std::expected<Estimator, Error>;
 
-  /// Adds an IMU sample. Samples must be in time order.
-  /// @return true if the filter advanced by one step
+  /// Adds an IMU sample. Samples must be in time order. A sample with a value that is not finite,
+  /// or an interval that is not positive, is dropped.
+  /// @return true if the filter advanced
   auto push(const ImuSample& sample) -> bool;
 
   /// Adds an aiding sample. It is buffered until the fusion horizon reaches it, and dropped if it
-  /// is not newer than the previous sample of its kind, or if its source is disabled.
+  /// is not newer than the previous sample of its kind, if a value is not finite, or if its source
+  /// is disabled.
   void push(const GnssSample& sample);
   void push(const GnssHeadingSample& sample);
   void push(const BaroSample& sample);
@@ -158,13 +162,15 @@ private:
   void resetBlock(StateBlock block, double variance);
   void resetHorizontal(const GnssSample& sample, double position_variance,
                        double velocity_variance);
-  void resetHeading(double measured, double variance);
-  void resetAltitude(double altitude, double variance);
+  /// Turns the heading by `heading_error` (rad) and sets its variance
+  void resetHeading(double heading_error, double variance);
+  /// Sets the altitude to a reading of the source `to`, and shifts the other sources' offsets
+  void resetAltitude(double altitude, double variance, const HeightSource& to);
   /// @return true if the aid was fused, or reset, within the reset timeout
   [[nodiscard]] auto recentlyFused(const AidStatus& aid) const -> bool;
 
   Config config_;
-  std::size_t horizon_length_{ 0 };  //!< IMU samples between the fusion horizon and now
+  Timestamp::duration max_delay_;  //!< How far the fusion horizon trails the newest IMU sample
   ImuDownSampler down_sampler_;
   TimeBuffer<ImuSample, IMU_CAPACITY> imu_buffer_;
   TimeBuffer<GnssSample, AID_CAPACITY> gnss_buffer_;

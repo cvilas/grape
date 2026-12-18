@@ -46,6 +46,12 @@ void josephUpdate(Covariance& cov, const StateVector& gain, const StateVector& c
   }
 }
 
+//-------------------------------------------------------------------------------------------------
+/// @return false if S = H P Hᵀ + R is inconsistent with a valid P (H P Hᵀ < 0, or not finite)
+auto isValid(double innovation_variance, const ScalarObservation& obs) -> bool {
+  return (obs.variance > 0.) && (innovation_variance >= obs.variance);
+}
+
 }  // namespace
 
 //-------------------------------------------------------------------------------------------------
@@ -63,9 +69,15 @@ auto fuse(Covariance& covariance, std::span<const ScalarObservation> observation
           const StateMask& mask) -> FusionResult {
   auto result = FusionResult{};
 
-  // 1. Gate every component against the prior, so acceptance does not depend on fusion order
+  // 1. Gate every component against the prior, so acceptance does not depend on fusion order. A
+  // ratio is meaningless if P is not a valid covariance: check that first.
   for (const auto& obs : observations) {
-    const auto ratio = testRatio(covariance, obs, gate);
+    const auto innov_var = innovationVariance(covariance, obs);
+    if (!isValid(innov_var, obs)) {
+      result.status = FusionStatus::NumericalFailure;
+      return result;
+    }
+    const auto ratio = (obs.innovation * obs.innovation) / (gate * gate * innov_var);
     // A NaN ratio (non-finite input) counts as an infinite one, so it always fails the gate
     result.max_test_ratio = std::max(
         result.max_test_ratio, (ratio >= 0.) ? ratio : std::numeric_limits<double>::infinity());
@@ -81,8 +93,7 @@ auto fuse(Covariance& covariance, std::span<const ScalarObservation> observation
   for (const auto& obs : observations) {
     const auto cov_h = cov * obs.jacobian;
     const auto innov_var = linalg::dot(obs.jacobian, cov_h) + obs.variance;
-    // H P Hᵀ < 0 means P has lost positive semi-definiteness
-    if (!(innov_var >= obs.variance) || !(obs.variance > 0.)) {
+    if (!isValid(innov_var, obs)) {
       result.status = FusionStatus::NumericalFailure;
       return result;
     }
