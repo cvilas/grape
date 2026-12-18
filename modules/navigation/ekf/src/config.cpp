@@ -266,6 +266,10 @@ auto validate(const Config& config) -> std::expected<Config, Error> {
     std::pair{ config.baro.delay.count(), "baro.delay" },
     std::pair{ config.mag.delay.count(), "mag.delay" },
   };
+  // A 2D fix measures no height, but every GNSS sample is fused, and the first sets the altitude
+  if (config.gnss.min_fix < GnssFix::Fix3D) {
+    return std::unexpected(Error{ "gnss.min_fix must be Fix3D or better" });
+  }
   for (const auto& [value, name] : non_negatives) {
     if (!isNonNegative(value)) {
       return std::unexpected(Error{ name, " must be non-negative and finite" });

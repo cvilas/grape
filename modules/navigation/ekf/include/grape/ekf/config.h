@@ -77,15 +77,15 @@ struct GnssConfig {
   bool enabled{ true };
   Seconds delay{ 0.11 };  //!< SENS_GNSS0_DELAY: subtracted from sample times
   linalg::Displacement<Body, Body, PrimaryAntenna> antenna;  //!< SENS_GNSS0_OFF*: lever arm (m)
-  GnssFix min_fix{ GnssFix::Fix3D };                         //!< Weaker fixes are not used
-  double max_horizontal_accuracy{ 5. };                      //!< GNSS_REQ_EPH (m); PX4 default 3
-  double max_vertical_accuracy{ 10. };                       //!< GNSS_REQ_EPV (m); PX4 default 5
-  double max_speed_accuracy{ 1. };  //!< GNSS_REQ_SACC (m/s); PX4 default 0.5
-  double min_position_std{ 0.5 };   //!< EKF2_GPS_P_NOISE: floor on reported accuracy (m)
-  double min_velocity_std{ 0.3 };   //!< EKF2_GPS_V_NOISE: floor on reported accuracy (m/s)
-  double position_gate{ 5. };       //!< EKF2_GPS_P_GATE (standard deviations)
-  double velocity_gate{ 5. };       //!< EKF2_GPS_V_GATE (standard deviations)
-  double height_gate{ 5. };         //!< Gate for GNSS height (standard deviations)
+  GnssFix min_fix{ GnssFix::Fix3D };     //!< Weaker fixes are not used; at least Fix3D
+  double max_horizontal_accuracy{ 5. };  //!< GNSS_REQ_EPH (m); PX4 default 3
+  double max_vertical_accuracy{ 10. };   //!< GNSS_REQ_EPV (m); PX4 default 5
+  double max_speed_accuracy{ 1. };       //!< GNSS_REQ_SACC (m/s); PX4 default 0.5
+  double min_position_std{ 0.5 };        //!< EKF2_GPS_P_NOISE: floor on reported accuracy (m)
+  double min_velocity_std{ 0.3 };        //!< EKF2_GPS_V_NOISE: floor on reported accuracy (m/s)
+  double position_gate{ 5. };            //!< EKF2_GPS_P_GATE (standard deviations)
+  double velocity_gate{ 5. };            //!< EKF2_GPS_V_GATE (standard deviations)
+  double height_gate{ 5. };              //!< Gate for GNSS height (standard deviations)
 };
 
 //-------------------------------------------------------------------------------------------------

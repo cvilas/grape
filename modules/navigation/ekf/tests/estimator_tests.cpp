@@ -199,6 +199,11 @@ TEST_CASE("Invalid configurations are refused", "[ekf][estimator]") {
   config.mag.declination = std::numeric_limits<double>::infinity();
   CHECK_FALSE(ekf::Estimator::create(config).has_value());
 
+  // A fix with no height
+  config = ekf::Config{};
+  config.gnss.min_fix = ekf::GnssFix::Fix2D;
+  CHECK_FALSE(ekf::Estimator::create(config).has_value());
+
   // A GNSS accuracy limit that no fix can meet
   config = ekf::Config{};
   config.gnss.max_speed_accuracy = -1.;
