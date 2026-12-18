@@ -461,6 +461,11 @@ delay) and fused when the horizon reaches them. Every measurement is then fused 
 against the state at that time. The horizon is measured in time, not in samples: the down-sampled
 filter period varies with the raw IMU rate (9 ms from 3 ms samples, for a 10 ms target).
 
+The buffers are fixed in size, so `create()` refuses a horizon they cannot hold. An aiding sensor
+faster than the filter would still fill its buffer before its samples reach the horizon, and each
+new sample would push out one never fused. The estimator keeps an aiding sample only if it is at
+least half a filter period after the last one kept: no more than the filter can use.
+
 ### 8.2 The output predictor
 
 The filter's state is now 0.2 s old, too late for control. The estimator propagates it forward
@@ -492,8 +497,23 @@ from the first GNSS fix; until then the position hold keeps the filter well cond
 
 Some changes are not small corrections: the first GNSS fix, the first dual-antenna heading, a sensor
 recovering after a long rejection. Fusing them would violate the small-error assumption. Instead,
-the estimator **resets** the states the sensor observes to it, and resets their covariance: zero
-correlation with everything else, the sensor's variance on the diagonal (`resetBlock()`).
+the estimator **resets** the state a sensor observes to agree with it.
+
+The reset state's covariance follows from the observation `z = H δx + ν` solved for state `i`:
+`δx_i = (z - Σ_{j≠i} H_j δx_j - ν) / H_i`. In matrix form, with `A = I - e_i H / H_i`,
+
+```text
+P ← A P Aᵀ + (R / H_i²) e_i e_iᵀ
+```
+
+(`resetToObservation()`). The state inherits the uncertainty of every other state the sensor
+depends on, and its correlations with them. That matters for a lever arm: the IMU's position is the
+antenna's less a lever arm that attitude rotates, so the reset position is no more certain than
+attitude makes it. A 1 m arm with 0.2 rad of heading uncertainty puts 0.2 m sideways. Position,
+velocity, altitude and heading resets work this way. Where a sensor observes the state alone, as the
+barometer does altitude, this is the plain reset: zero correlation, the sensor's variance on the
+diagonal. The Earth field state, which no observation sets alone, is reset that way directly
+(`resetBlock()`).
 
 A heading reset rotates the attitude about NED down, and rotates the Earth field state with it, so
 that the magnetometer stays consistent. With a left attitude error, the heading uncertainty is one

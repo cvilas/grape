@@ -196,6 +196,27 @@ TEST_CASE("Invalid configurations are refused", "[ekf][estimator]") {
   config = ekf::Config{};
   config.gnss.max_speed_accuracy = -1.;
   CHECK_FALSE(ekf::Estimator::create(config).has_value());
+
+  // A horizon longer than the buffers can hold
+  config = ekf::Config{};
+  config.max_delay = ekf::Seconds{ 2. };
+  config.imu.filter_period = ekf::Seconds{ 0.04 };
+  CHECK_FALSE(ekf::Estimator::create(config).has_value());
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("A source faster than the filter is fused, not overwritten", "[ekf][estimator]") {
+  // A 1 kHz magnetometer would fill a 64-sample buffer in 64 ms, long before its samples reach a
+  // fusion horizon 200 ms back. The estimator keeps no more than it can fuse.
+  auto sim = ekf::SimulationConfig{};
+  sim.mag_period = ekf::Seconds{ 0.001 };
+  const auto est = fly(sim, ekf::test::matchingConfig(sim), 30., { .gnss_heading = false },
+                       [](const Errors& err) {
+                         if (err.time > 20.) {
+                           CHECK(std::fabs(err.attitude(2)) < 2. * DEG);
+                         }
+                       });
+  CHECK(est.status().mag.fusing);
 }
 
 //-------------------------------------------------------------------------------------------------

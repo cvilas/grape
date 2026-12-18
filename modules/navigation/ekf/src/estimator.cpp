@@ -112,13 +112,14 @@ constexpr auto MAG_FIELD_ONLY_MASK = maskOf(state::MAG_FIELD, state::MAG_BIAS);
 //-------------------------------------------------------------------------------------------------
 auto Estimator::create(const Config& config) -> std::expected<Estimator, Error> {
   return validate(config).and_then([](const Config& valid) -> std::expected<Estimator, Error> {
-    // The buffer holds the filter samples within max_delay of the newest. The down-sampler emits
-    // them at up to twice the filter rate (imu_down_sampler.cpp).
+    // Every buffer holds the samples within max_delay of the newest, plus one either side. The
+    // down-sampler emits IMU samples at up to twice the filter rate (imu_down_sampler.cpp), and
+    // aiding samples are kept at up to twice the filter rate (push()).
     static constexpr auto MAX_RATE_RATIO = 2.;
     const auto max_samples =
-        (MAX_RATE_RATIO * std::ceil(valid.max_delay / valid.imu.filter_period)) + 1.;
-    if (max_samples > static_cast<double>(IMU_CAPACITY)) {
-      return std::unexpected(Error{ "max_delay / imu.filter_period exceeds IMU buffer capacity" });
+        MAX_RATE_RATIO * (std::ceil(valid.max_delay / valid.imu.filter_period) + 1.);
+    if (max_samples > static_cast<double>(std::min(IMU_CAPACITY, AID_CAPACITY))) {
+      return std::unexpected(Error{ "max_delay / imu.filter_period exceeds buffer capacity" });
     }
     return Estimator{ valid };
   });
@@ -128,6 +129,7 @@ auto Estimator::create(const Config& config) -> std::expected<Estimator, Error> 
 Estimator::Estimator(const Config& config)
   : config_(config)
   , max_delay_(std::chrono::duration_cast<Timestamp::duration>(config.max_delay))
+  , min_aid_interval_(std::chrono::duration_cast<Timestamp::duration>(config.imu.filter_period) / 2)
   , down_sampler_(config.imu.filter_period)
   , baro_height_{ .offset = HeightBiasEstimator{ config.baro.offset_drift },
                   .reference = config.height_reference == HeightReference::Baro,
@@ -161,28 +163,29 @@ auto Estimator::push(const ImuSample& sample) -> bool {
 //-------------------------------------------------------------------------------------------------
 void Estimator::push(const GnssSample& sample) {
   if (config_.gnss.enabled && isUsable(sample)) {
-    static_cast<void>(gnss_buffer_.push(delayed(sample, config_.gnss.delay)));
+    static_cast<void>(gnss_buffer_.push(delayed(sample, config_.gnss.delay), min_aid_interval_));
   }
 }
 
 //-------------------------------------------------------------------------------------------------
 void Estimator::push(const GnssHeadingSample& sample) {
   if (config_.gnss_heading.enabled && isUsable(sample)) {
-    static_cast<void>(heading_buffer_.push(delayed(sample, config_.gnss_heading.delay)));
+    static_cast<void>(
+        heading_buffer_.push(delayed(sample, config_.gnss_heading.delay), min_aid_interval_));
   }
 }
 
 //-------------------------------------------------------------------------------------------------
 void Estimator::push(const BaroSample& sample) {
   if (config_.baro.enabled && isUsable(sample)) {
-    static_cast<void>(baro_buffer_.push(delayed(sample, config_.baro.delay)));
+    static_cast<void>(baro_buffer_.push(delayed(sample, config_.baro.delay), min_aid_interval_));
   }
 }
 
 //-------------------------------------------------------------------------------------------------
 void Estimator::push(const MagSample& sample) {
   if ((config_.mag.fusion != MagFusion::Disabled) && isUsable(sample)) {
-    static_cast<void>(mag_buffer_.push(delayed(sample, config_.mag.delay)));
+    static_cast<void>(mag_buffer_.push(delayed(sample, config_.mag.delay), min_aid_interval_));
   }
 }
 
@@ -357,8 +360,7 @@ void Estimator::controlGnss() {
     // ellipsoid: a barometer reference keeps its offset from here on. GNSS height is absolute, so
     // its offset from this altitude is zero; exactly so when it is the reference.
     resetHorizontal(*sample, position_var, velocity_var);
-    resetAltitude(sample->position.altitude + (rotation(state_) * antenna)(2), height_var,
-                  gnss_height_);
+    resetAltitude(altitude(state_, sample->position.altitude, antenna, height_var), gnss_height_);
     gnss_height_.offset.reset(0., gnss_height_.reference ? 0. : height_var);
     gnss_height_.initialised = true;
     status_.gnss_height.last_fused = status_.fusion_time;
@@ -439,7 +441,7 @@ void Estimator::fuseHeight(HeightSource& source, AidStatus& aid, double measured
     if (!altitude_known_) {
       // The first height reading of any source sets the altitude, so the vertical channel is
       // aided from the start. Relative to it, this source's offset is zero by construction.
-      resetAltitude(measured + (rotation(state_) * point_b)(2), variance, source);
+      resetAltitude(raw, source);
       source.offset.reset(0., 0.);
     } else {
       // The reference keeps the offset it starts with; the others learn theirs
@@ -460,7 +462,7 @@ void Estimator::fuseHeight(HeightSource& source, AidStatus& aid, double measured
     // Rejected for too long. The reference resets altitude to itself, keeping its offset; others
     // re-learn the offset.
     if (source.reference) {
-      resetAltitude(state_.position.altitude + obs.innovation, variance, source);
+      resetAltitude(obs, source);
     } else {
       source.offset.reset(raw.innovation, variance + altitude_var);
     }
@@ -591,6 +593,7 @@ void Estimator::resetBlock(StateBlock block, double variance) {
 }
 
 //-------------------------------------------------------------------------------------------------
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void Estimator::resetHorizontal(const GnssSample& sample, double position_variance,
                                 double velocity_variance) {
   const auto c_nb = rotation(state_);
@@ -600,8 +603,18 @@ void Estimator::resetHorizontal(const GnssSample& sample, double position_varian
   state_.position.latitude = imu_position.latitude;
   state_.position.longitude = imu_position.longitude;
   state_.velocity = sample.velocity.coordinates() - (c_nb * linalg::cross(angular_rate_, antenna));
-  resetBlock(StateBlock{ .index = state::POSITION.index, .size = 2 }, position_variance);
-  resetBlock(state::VELOCITY, velocity_variance);
+  // The IMU's position and velocity follow from the antenna's through a lever arm that attitude
+  // (and, for velocity, gyro bias) rotates: they inherit that uncertainty, and its correlations
+  const auto position_obs =
+      gnssHorizontalPosition(state_, sample.position, antenna, position_variance);
+  for (auto axis = 0UZ; axis < position_obs.size(); ++axis) {
+    resetToObservation(covariance_, state::POSITION.index + axis, position_obs.at(axis));
+  }
+  const auto velocity_obs = gnssVelocity(state_, sample.velocity.coordinates(), antenna,
+                                         angular_rate_, velocity_variance);
+  for (auto axis = 0UZ; axis < velocity_obs.size(); ++axis) {
+    resetToObservation(covariance_, state::VELOCITY.index + axis, velocity_obs.at(axis));
+  }
   status_.gnss_position.last_fused = status_.fusion_time;
   status_.gnss_velocity.last_fused = status_.fusion_time;
 }
@@ -619,20 +632,26 @@ void Estimator::turnHeading(double angle) {
 
 //-------------------------------------------------------------------------------------------------
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-void Estimator::resetAltitude(double altitude, double variance, const HeightSource& to) {
+void Estimator::resetAltitude(const ScalarObservation& obs, const HeightSource& to) {
+  // Moving the altitude by the innovation makes the observation agree. Its uncertainty is the
+  // reading's, plus what attitude does to a lever arm: an antenna ahead of the IMU rises with
+  // pitch. That and its correlations carry over. The lever arm is unchanged by the move, so the
+  // observation's Jacobian still holds.
+  static constexpr auto DOWN = state::POSITION.index + 2UZ;
+  state_.position.altitude += obs.innovation;
+  resetToObservation(covariance_, DOWN, obs);
+  altitude_known_ = true;
+
   // Offsets are relative to the altitude (b = z - h): shift them with it, except that of the
   // source the altitude is reset to, which the new altitude matches. The reference's offset stays
   // exact by definition. The others inherit the uncertainty of the new altitude.
-  const auto shift = state_.position.altitude - altitude;
   for (auto* source : { &baro_height_, &gnss_height_ }) {
     if (source->initialised && (source != &to)) {
-      const auto added = source->reference ? 0. : variance;
-      source->offset.reset(source->offset.bias() + shift, source->offset.variance() + added);
+      const auto added = source->reference ? 0. : covariance_(DOWN, DOWN);
+      source->offset.reset(source->offset.bias() - obs.innovation,
+                           source->offset.variance() + added);
     }
   }
-  state_.position.altitude = altitude;
-  resetBlock(StateBlock{ .index = state::POSITION.index + 2UZ, .size = 1 }, variance);
-  altitude_known_ = true;
 }
 
 //-------------------------------------------------------------------------------------------------

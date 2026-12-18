@@ -164,13 +164,15 @@ private:
                        double velocity_variance);
   /// Turns the attitude, and the Earth field with it, about down by `angle` (rad)
   void turnHeading(double angle);
-  /// Sets the altitude to a reading of the source `to`, and shifts the other sources' offsets
-  void resetAltitude(double altitude, double variance, const HeightSource& to);
+  /// Resets the altitude to agree with an observation from the source `to`, and shifts the other
+  /// sources' offsets
+  void resetAltitude(const ScalarObservation& obs, const HeightSource& to);
   /// @return true if the aid was fused, or reset, within the reset timeout
   [[nodiscard]] auto recentlyFused(const AidStatus& aid) const -> bool;
 
   Config config_;
   Timestamp::duration max_delay_;  //!< How far the fusion horizon trails the newest IMU sample
+  Timestamp::duration min_aid_interval_;  //!< Aiding samples closer than this are dropped
   ImuDownSampler down_sampler_;
   TimeBuffer<ImuSample, IMU_CAPACITY> imu_buffer_;
   TimeBuffer<GnssSample, AID_CAPACITY> gnss_buffer_;

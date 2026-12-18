@@ -218,6 +218,34 @@ TEST_CASE("A heading reset from a tilted baseline inherits the tilt uncertainty"
 }
 
 //-------------------------------------------------------------------------------------------------
+TEST_CASE("Resets through a lever arm inherit the attitude uncertainty", "[ekf][kalman_update]") {
+  // An antenna 1 m ahead of the IMU, level and facing north. The IMU's east position is the
+  // antenna's less a lever arm that heading error swings sideways; its altitude, less one that
+  // pitch error raises.
+  static constexpr auto HEADING_STD = 0.2;
+  static constexpr auto PITCH_STD = 0.1;
+  static constexpr auto NOISE_STD = 0.01;
+  const auto state = ekf::NominalState{};
+  const auto antenna = ekf::Vec3{ 1., 0., 0. };
+  auto cov = linalg::identity<SIZE>();
+  cov(ekf::state::ATTITUDE.index + 1, ekf::state::ATTITUDE.index + 1) = PITCH_STD * PITCH_STD;
+  cov(ekf::state::HEADING, ekf::state::HEADING) = HEADING_STD * HEADING_STD;
+  const auto noise_var = NOISE_STD * NOISE_STD;
+
+  const auto position = ekf::gnssHorizontalPosition(state, state.position, antenna, noise_var);
+  static constexpr auto EAST = ekf::state::POSITION.index + 1;
+  ekf::resetToObservation(cov, EAST, position.at(1));
+  CHECK(std::sqrt(cov(EAST, EAST)) ==
+        Approx(std::sqrt((HEADING_STD * HEADING_STD) + noise_var)).epsilon(1e-9));
+
+  const auto height = ekf::altitude(state, state.position.altitude, antenna, noise_var);
+  static constexpr auto DOWN = ekf::state::POSITION.index + 2;
+  ekf::resetToObservation(cov, DOWN, height);
+  CHECK(std::sqrt(cov(DOWN, DOWN)) ==
+        Approx(std::sqrt((PITCH_STD * PITCH_STD) + noise_var)).epsilon(1e-9));
+}
+
+//-------------------------------------------------------------------------------------------------
 TEST_CASE("A covariance that is not positive definite is detected", "[ekf][kalman_update]") {
   auto cov = linalg::identity<SIZE>();
   cov(0, 0) = -1.;

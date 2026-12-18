@@ -26,10 +26,13 @@ template <typename Sample, std::size_t Capacity>
 class TimeBuffer {
 public:
   /// Appends a sample.
-  /// @return false, and the sample is discarded, unless it is newer than every sample pushed
-  /// since construction or clear(), including those already removed
-  auto push(const Sample& sample) -> bool {
-    if (newest_time_ && !(sample.time > *newest_time_)) {
+  /// @param min_interval Discards a sample less than this after the last one accepted: a source
+  /// faster than its consumer then takes no more of the buffer than it needs
+  /// @return false, and the sample is discarded, unless it is newer than every sample accepted
+  /// since construction or clear(), including those already removed, by at least min_interval
+  auto push(const Sample& sample, Timestamp::duration min_interval = {}) -> bool {
+    if (newest_time_ &&
+        (!(sample.time > *newest_time_) || ((sample.time - *newest_time_) < min_interval))) {
       return false;
     }
     newest_time_ = sample.time;
