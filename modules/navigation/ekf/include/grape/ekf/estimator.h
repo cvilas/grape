@@ -140,6 +140,7 @@ private:
   void align(const ImuSample& imu);
   void initialise(const Vec3& mean_specific_force);
   void updateOutput();
+  void extendOutput();
   void updateStatus();
   [[nodiscard]] auto initialCovariance() const -> Covariance;
 
@@ -180,10 +181,11 @@ private:
   TimeBuffer<BaroSample, AID_CAPACITY> baro_buffer_;
   TimeBuffer<MagSample, AID_CAPACITY> mag_buffer_;
 
-  NominalState state_;     //!< At the fusion horizon
-  Covariance covariance_;  //!< At the fusion horizon
-  Vec3 angular_rate_;      //!< Bias-corrected body rate at the fusion horizon (rad/s)
-  NominalState output_;    //!< Propagated to the newest IMU sample
+  NominalState state_;            //!< At the fusion horizon
+  Covariance covariance_;         //!< At the fusion horizon
+  Vec3 angular_rate_;             //!< Bias-corrected body rate at the fusion horizon (rad/s)
+  NominalState buffered_output_;  //!< Propagated through the buffered filter samples
+  NominalState output_;           //!< Propagated to the newest IMU sample
   Timestamp output_time_;
   Alignment alignment_;
   std::optional<MagSample> last_mag_;  //!< Used to initialise heading and field

@@ -225,7 +225,10 @@ between samples. Drivers that only report rates use `ImuSample::fromRates()`.
 The filter runs at 100 Hz, slower than most IMUs. [`ImuDownSampler`](../src/imu_down_sampler.cpp)
 combines raw samples without losing motion: rotations compose as `C ← C Exp(Δθ_i)`, and each
 `Δv_i` is rotated into the frame at the start of the filter period before it is summed. Summing raw
-`Δθ` instead would be wrong whenever the rotation axis changes (the coning error).
+`Δθ` instead would be wrong whenever the rotation axis changes (the coning error). The rotation
+applied to `Δv_i` is corrected for the gyro bias estimate: a still IMU with a biased gyro does not
+turn, and rotating by the measured angle would tilt gravity into a false horizontal acceleration
+(`g x bias x period / 2`: 0.5 mg for 0.01 rad/s at 100 Hz).
 
 **Coning and sculling.** When the rotation axis itself turns, as it does under vibration, rotations
 do not commute. A summed `Δθ` then misses a rotation, and the error builds into attitude drift
@@ -469,8 +472,11 @@ least half a filter period after the last one kept: no more than the filter can 
 ### 8.2 The output predictor
 
 The filter's state is now 0.2 s old, too late for control. The estimator propagates it forward
-through the buffered IMU samples to the present after every step (`updateOutput()`). This is exact,
-and cheap: 20 strapdown steps of a few hundred flops each. PX4 instead runs a complementary filter at
+through the buffered IMU samples to the present after every step (`updateOutput()`). Between
+steps, each raw IMU sample extends that by one more strapdown step, through the filter period in
+progress (`extendOutput()`): the estimate is always at the newest raw sample, not the newest filter
+period. This is exact, and cheap: 20 strapdown steps of a few hundred flops each per filter step,
+and one per raw sample. PX4 instead runs a complementary filter at
 the IMU rate that tracks the delayed filter, because re-propagating would be too costly on a
 microcontroller.
 

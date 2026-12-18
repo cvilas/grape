@@ -141,8 +141,15 @@ Estimator::Estimator(const Config& config)
 
 //-------------------------------------------------------------------------------------------------
 auto Estimator::push(const ImuSample& sample) -> bool {
-  const auto filter_sample = isUsable(sample) ? down_sampler_.push(sample) : std::nullopt;
-  if (!filter_sample || !imu_buffer_.push(*filter_sample)) {
+  if (!isUsable(sample)) {
+    return false;
+  }
+  const auto filter_sample = down_sampler_.push(sample, state_.gyro_bias);
+  if (!filter_sample) {
+    extendOutput();  // the period is not complete, but the output follows every raw sample
+    return false;
+  }
+  if (!imu_buffer_.push(*filter_sample)) {
     return false;
   }
   // The fusion horizon trails the newest sample by at least max_delay, so that a sample delayed
@@ -327,11 +334,24 @@ void Estimator::updateOutput() {
   }
   // Propagate the delayed solution through the buffered IMU samples to the present. Exact, and
   // cheap at these state sizes; PX4 instead runs a complementary filter (docs/design.md).
-  output_ = state_;
+  buffered_output_ = state_;
   output_time_ = status_.fusion_time;
   for (auto i = 0UZ; i < imu_buffer_.size(); ++i) {
-    output_ = predictState(output_, imu_buffer_.at(i));
+    buffered_output_ = predictState(buffered_output_, imu_buffer_.at(i));
     output_time_ = imu_buffer_.at(i).time;
+  }
+  output_ = buffered_output_;
+}
+
+//-------------------------------------------------------------------------------------------------
+void Estimator::extendOutput() {
+  if (status_.phase == Phase::Aligning) {
+    return;
+  }
+  // From the end of the buffer, through the raw samples of the period in progress: one step
+  if (const auto partial = down_sampler_.pending()) {
+    output_ = predictState(buffered_output_, *partial);
+    output_time_ = partial->time;
   }
 }
 
@@ -372,16 +392,18 @@ void Estimator::controlGnss() {
       gnssVelocity(state_, sample->velocity.coordinates(), antenna, angular_rate_, velocity_var);
   if (!fuseAndApply(velocity_obs, cfg.velocity_gate, ALL_STATES, status_.gnss_velocity) &&
       !recentlyFused(status_.gnss_velocity)) {
-    // Rejected for longer than the timeout: trust GNSS again
+    // Rejected for longer than the timeout: trust GNSS again. The reset takes position from this
+    // sample too: fusing it as well would count the one measurement twice.
     resetHorizontal(*sample, position_var, velocity_var);
     ++status_.gnss_velocity.resets;
-  }
-
-  const auto position_obs = gnssHorizontalPosition(state_, sample->position, antenna, position_var);
-  if (!fuseAndApply(position_obs, cfg.position_gate, ALL_STATES, status_.gnss_position) &&
-      !recentlyFused(status_.gnss_position)) {
-    resetHorizontal(*sample, position_var, velocity_var);
-    ++status_.gnss_position.resets;
+  } else {
+    const auto position_obs =
+        gnssHorizontalPosition(state_, sample->position, antenna, position_var);
+    if (!fuseAndApply(position_obs, cfg.position_gate, ALL_STATES, status_.gnss_position) &&
+        !recentlyFused(status_.gnss_position)) {
+      resetHorizontal(*sample, position_var, velocity_var);
+      ++status_.gnss_position.resets;
+    }
   }
 
   fuseHeight(gnss_height_, status_.gnss_height, sample->position.altitude, antenna, height_var,
