@@ -89,6 +89,18 @@ TEST_CASE("A reader of another frame type is refused", "[ekf][rings]") {
   CHECK_FALSE(rings::createWriter<ekf::BaroSample>(name).has_value());  // one writer per ring
 }
 
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("A ring with the right tag but shorter frames is refused", "[ekf][rings]") {
+  // read() copies sizeof(T) bytes per frame: from shorter frames, it would read across frames
+  const auto ring = TestRing{};
+  const auto tag = rings::formatTag<ekf::BaroSample>();
+  const auto writer = grape::spmcq::Writer::create(
+      ring.name, { .frame_length = sizeof(ekf::BaroSample) - 1, .num_frames = 4 },
+      std::as_bytes(std::span{ tag }));
+  REQUIRE(writer.has_value());
+  CHECK_FALSE(rings::connectReader<ekf::BaroSample>(ring.name).has_value());
+}
+
 // NOLINTEND(bugprone-unchecked-optional-access)
 
 }  // namespace
