@@ -3,11 +3,15 @@
 //=================================================================================================
 
 #include <array>
+#include <cmath>
+#include <numbers>
 #include <random>
 
 #include "catch2/catch_approx.hpp"
 #include "catch2/catch_test_macros.hpp"
 #include "grape/ekf/kalman_update.h"
+#include "grape/ekf/observation_models.h"
+#include "grape/ekf/so3.h"
 #include "test_helpers.h"
 
 namespace {
@@ -185,6 +189,32 @@ TEST_CASE("A reset to an observation keeps the correlations it should", "[ekf][k
     INFO("element " << j);
     CHECK(cov(INDEX, j) == Approx((j == INDEX) ? 0.3 : 0.).epsilon(0.).margin(1e-15));
   }
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("A heading reset from a tilted baseline inherits the tilt uncertainty",
+          "[ekf][kalman_update]") {
+  // Pitched up 60 deg, a forward baseline points 60 deg above the horizon. Its azimuth then moves
+  // with roll error too: ∂ψ/∂δθ = (√3, 0, 1). With 0.05 rad tilt and 0.02 rad measurement noise,
+  // the reset heading has σ = √(3 x 0.05² + 0.02²) = 0.089 rad, not 0.02 rad.
+  static constexpr auto TILT_STD = 0.05;
+  static constexpr auto NOISE_STD = 0.02;
+  auto state = ekf::NominalState{};
+  state.attitude = ekf::Quat::fromMatrix(
+      ekf::fromEulerAngles({ .roll = 0., .pitch = std::numbers::pi / 3., .yaw = 0. }));
+  const auto obs = ekf::gnssHeading(state, 0., ekf::Vec3{ 1., 0., 0. }, NOISE_STD * NOISE_STD);
+  REQUIRE(obs.has_value());
+
+  auto cov = linalg::identity<SIZE>();
+  cov(0, 0) = TILT_STD * TILT_STD;
+  cov(1, 1) = TILT_STD * TILT_STD;
+  ekf::resetToObservation(cov, ekf::state::HEADING,
+                          *obs);  // NOLINT(bugprone-unchecked-optional-access)
+  const auto heading = ekf::state::HEADING;
+  CHECK(std::sqrt(cov(heading, heading)) ==
+        Approx(std::sqrt((3. * TILT_STD * TILT_STD) + (NOISE_STD * NOISE_STD))).epsilon(1e-9));
+  // Correlated with the roll-axis error that produced it: δψ = -√3 δθ_n + noise
+  CHECK(cov(heading, 0) == Approx(-std::sqrt(3.) * TILT_STD * TILT_STD).epsilon(1e-9));
 }
 
 //-------------------------------------------------------------------------------------------------
