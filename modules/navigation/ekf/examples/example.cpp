@@ -5,21 +5,31 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <format>
 #include <numbers>
 #include <print>
+#include <string>
 
+#include "grape/conio/program_options.h"
+#include "grape/ekf/config.h"
 #include "grape/ekf/estimator.h"
 #include "grape/ekf/geodesy.h"
 #include "grape/ekf/simulation.h"
 #include "grape/exception.h"
+#include "grape/script/script.h"
+#include "grape/utils/file_system.h"
 
 //=================================================================================================
 // Runs the estimator on a simulated flight with IMU, GNSS (position, velocity and dual-antenna
 // heading), barometer and magnetometer, and prints its errors against truth next to its own 1σ
 // uncertainty. A consistent filter shows errors mostly within 1σ, nearly always within 3σ.
 //
-// This is how the estimator is used with real sensors too: build a Config, then push samples as
+// This is how the estimator is used with real sensors too: read a Config, then push samples as
 // they arrive. Only the source of the samples changes.
+//
+// The configuration comes from a script, by default config/ekf.lua, which matches the simulated
+// sensors. Edit a copy and pass it with --config to see the effect of tuning without rebuilding:
+//   grape_ekf_example --config=my_ekf.lua
 //=================================================================================================
 
 namespace {
@@ -27,21 +37,15 @@ namespace {
 namespace ekf = grape::ekf;
 
 //-------------------------------------------------------------------------------------------------
-/// Estimator configuration matching the simulated sensors
-auto makeConfig(const ekf::SimulationConfig& sim) -> ekf::Config {
-  auto config = ekf::Config{};
-  config.gnss.delay = sim.gnss_delay;
-  config.gnss.antenna =
-      grape::linalg::Displacement<ekf::Body, ekf::Body, ekf::PrimaryAntenna>{ sim.antenna };
-  config.gnss_heading.enabled = true;
-  config.gnss_heading.delay = sim.gnss_delay;
-  config.gnss_heading.baseline =
-      grape::linalg::Displacement<ekf::Body, ekf::PrimaryAntenna, ekf::SecondaryAntenna>{
-        sim.baseline
-      };
-  // Local declination, from a geomagnetic model (e.g. the WMM) for the operating area
-  config.mag.declination = std::atan2(sim.earth_field(1), sim.earth_field(0));
-  return config;
+/// @return Estimator configuration read from a script, searched for in the standard locations
+auto loadConfig(const std::string& file_name) -> ekf::Config {
+  const auto path = grape::utils::resolveFilePath(file_name);
+  if (!path) {
+    grape::panic(std::format("Could not find config file '{}'", file_name));
+  }
+  std::println("Using config file '{}'", path->string());
+  const auto script = grape::script::ConfigScript(*path);
+  return ekf::Config::fromConfig(script.table());
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -110,14 +114,19 @@ void printStatus(const ekf::Status& status) {
 }  // namespace
 
 //-------------------------------------------------------------------------------------------------
-auto main() -> int {
+auto main(int argc, const char* argv[]) -> int {
   try {
+    const auto args =
+        grape::conio::ProgramDescription("Runs the estimator on a simulated flight")
+            .declareOption<std::string>("config", "Estimator configuration file", "ekf/ekf.lua")
+            .parse(argc, argv);
     static constexpr auto DURATION = std::chrono::seconds{ 120 };
     static constexpr auto PRINT_PERIOD = std::chrono::seconds{ 5 };
 
+    const auto config = loadConfig(args.get<std::string>("config"));
     const auto sim_config = ekf::SimulationConfig{};
     auto sim = ekf::Simulator{ sim_config };
-    auto estimator = ekf::Estimator::create(makeConfig(sim_config));
+    auto estimator = ekf::Estimator::create(config);
     if (!estimator) {
       std::println("Invalid configuration: {}", estimator.error().message());
       return EXIT_FAILURE;

@@ -31,7 +31,7 @@ File | Responsibility | Depends on
 [`imu_down_sampler.h`](../include/grape/ekf/imu_down_sampler.h) | IMU rate to filter rate | so3
 [`time_buffer.h`](../include/grape/ekf/time_buffer.h) | Fixed-capacity time-ordered ring buffer | types
 [`height_bias_estimator.h`](../include/grape/ekf/height_bias_estimator.h) | Offset of a height source | types
-[`config.h`](../include/grape/ekf/config.h) | Configuration, defaults, validation | base
+[`config.h`](../include/grape/ekf/config.h) | Configuration, defaults, validation, reading from a script | script
 [`estimator.h`](../include/grape/ekf/estimator.h) | Timing, alignment, sensor logic, resets: the public entry point | all above
 [`simulation.h`](../include/grape/ekf/simulation.h) | Simulated flight and sensors, for tests and learning | geodesy
 
@@ -41,6 +41,7 @@ logic, and the only one most users need.
 ## Interface
 
 ```cpp
+const auto config = grape::ekf::Config::fromConfig(script.table());  // throws if incomplete
 auto estimator = grape::ekf::Estimator::create(config);  // std::expected<Estimator, Error>
 estimator->push(imu_sample);      // drives the filter
 estimator->push(gnss_sample);     // buffered until the fusion horizon reaches it
@@ -57,9 +58,20 @@ const auto& status = estimator->status();  // per-sensor fused/rejected/reset co
 - **Time stamps** are `std::chrono::steady_clock` time points (CLOCK_MONOTONIC on Linux): the
   instant the sample was valid, as far as the driver knows. Each sensor's `delay` in `Config` is
   subtracted to account for latency the driver cannot see.
-- **Configuration is validated once**, in `Estimator::create()`, which returns an error instead of
-  an estimator that would misbehave. Lever arms and the dual-antenna baseline are typed
-  displacements (`Displacement<Body, Body, PrimaryAntenna>`), so they cannot be swapped.
+- **Configuration is built whole.** As elsewhere in GRAPE, each configuration structure has a
+  `fromConfig()` factory that reads it from a [script](../../../common/script/README.md) table in
+  one expression, so the result can be `const`. Every key is required (only `mag.declination` is
+  optional), so a script cannot silently fall back to a default; errors name the table and key.
+  Enumerations are written by name (`fusion = "HeadingOnly"`), displacements as three coordinates
+  (`antenna = { 0.1, 0, -0.2 }`). [`config/ekf.lua`](../config/ekf.lua) is complete and
+  commented; Lua expressions let it state unit conversions (`delay = 110 * ms`) and derived values
+  (declination from the field components) instead of precomputed numbers. A test checks that it
+  matches the simulator and the C++ defaults.
+- **Configuration is validated**, by `Config::fromConfig()` and again by `Estimator::create()`,
+  which returns an error instead of an estimator that would misbehave. A configuration built in
+  C++, as the tests do, skips the script but not the validation. Lever arms and the dual-antenna
+  baseline are typed displacements (`Displacement<Body, Body, PrimaryAntenna>`), so they cannot be
+  swapped.
 - **No allocation after construction**, and no exceptions on the update path: suitable for a
   real-time thread.
 - **Not thread safe.** Feed one estimator from one thread.

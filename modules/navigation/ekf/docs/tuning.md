@@ -4,6 +4,12 @@ The defaults in [`config.h`](../include/grape/ekf/config.h) follow PX4 EKF2, whi
 small multirotors with consumer sensors. This page explains what each group of settings does, and
 how to set them for your own hardware.
 
+Settings live in a Lua script: start from [`config/ekf.lua`](../config/ekf.lua), which names the
+equivalent PX4 parameter for each value. The script can do the unit conversions for you, such as
+turning PX4's per-sample IMU noise into the densities the estimator takes (`density(0.015)`), so
+you can enter datasheet or PX4 values as they are. To try a change on the simulated flight, run
+`grape_ekf_example --config=my_ekf.lua`.
+
 ## The principle
 
 A Kalman filter is tuned when its errors match its covariance: errors mostly within 1σ, nearly

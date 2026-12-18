@@ -4,10 +4,13 @@
 
 #pragma once
 
+#include <cmath>
 #include <random>
 
 #include "catch2/catch_approx.hpp"
 #include "catch2/catch_test_macros.hpp"
+#include "grape/ekf/config.h"
+#include "grape/ekf/simulation.h"
 #include "grape/ekf/state.h"
 
 namespace grape::ekf::test {
@@ -47,5 +50,19 @@ inline auto typicalState() -> NominalState {
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
+
+//-------------------------------------------------------------------------------------------------
+/// Estimator configuration matching the simulated sensors. config/ekf.lua describes the same.
+inline auto matchingConfig(const SimulationConfig& sim) -> Config {
+  auto config = Config{};
+  config.gnss.delay = sim.gnss_delay;
+  config.gnss.antenna = linalg::Displacement<Body, Body, PrimaryAntenna>{ sim.antenna };
+  config.gnss_heading.enabled = true;
+  config.gnss_heading.delay = sim.gnss_delay;
+  config.gnss_heading.baseline =
+      linalg::Displacement<Body, PrimaryAntenna, SecondaryAntenna>{ sim.baseline };
+  config.mag.declination = std::atan2(sim.earth_field(1), sim.earth_field(0));
+  return config;
+}
 
 }  // namespace grape::ekf::test
