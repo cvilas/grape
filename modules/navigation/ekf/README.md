@@ -66,3 +66,5 @@ grape_ekf_example
 
 See [design.md](./docs/design.md#running-on-a-raspberry-pi-5): one driver per sensor converting
 readings to sample structures, one estimator thread, and `CLOCK_MONOTONIC` time stamps.
+[Connecting drivers](./docs/design.md#connecting-drivers-implementation-hints) explains how to feed
+the estimator through GRAPE's `MPSCQueue` (driver threads) or `spmcq` rings (driver processes).
