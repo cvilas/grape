@@ -163,8 +163,8 @@ The estimator is a library. A typical application on the Pi has:
   heading and its accuracy for `GnssHeadingSample`); an I²C barometer (pressure to altitude with
   `pressureAltitude()`); and a calibrated magnetometer.
 - **One estimator thread** that owns the `Estimator` and takes samples from the drivers through a
-  queue, in the order they arrive. Real-time priority (`SCHED_FIFO`) for this thread and the IMU
-  driver avoids scheduling jitter.
+  queue, in the order they arrive (see [Connecting drivers](#connecting-drivers-implementation-hints)).
+  Real-time priority (`SCHED_FIFO`) for this thread and the IMU driver avoids scheduling jitter.
 - **Time stamps from `CLOCK_MONOTONIC`** taken as close to the measurement as possible: in the
   interrupt handler for the IMU, at the GNSS time pulse if available. Set each `delay` in `Config`
   to the remaining latency.
@@ -175,7 +175,53 @@ arm and the antenna baseline in the body frame.
 
 Cost: the example simulates and estimates a 120 s flight (12,000 filter steps, 48,000 IMU samples)
 in 0.1 s on an AMD Ryzen AI Max+ 395, under 9 µs per filter step including the simulator. A
-Cortex-A76 is a few times slower: expect well under 1% of one core at 100 Hz. Memory is fixed at construction: about 25 kB, mostly sample buffers.
+Cortex-A76 is a few times slower: expect well under 1% of one core at 100 Hz. Memory is fixed at
+construction: about 25 kB, mostly sample buffers.
+
+## Connecting drivers: implementation hints
+
+The estimator stops at `push()` on purpose: it is single-threaded, and knows nothing of threads,
+processes or devices. The glue between drivers and estimator belongs in an application (for example
+an `ekf_node` under this module's `apps/`), built from GRAPE's existing
+[realtime](../../../common/realtime/README.md) queues rather than new ones.
+
+**Inside the estimator, keep `TimeBuffer`.** The estimator's buffers need operations the queues do
+not offer: remove every sample at or before the fusion horizon (`popUpTo()`), and read the buffered
+IMU samples in place to propagate the output (`at()`). They are used from one thread, so they need
+no synchronisation.
+
+**Drivers as threads in one process: `grape::realtime::MPSCQueue`.** Each driver thread
+`tryPush()`es its samples into one queue of
+`std::variant<ImuSample, GnssSample, GnssHeadingSample, BaroSample, MagSample>`; the estimator thread
+`tryPop()`s and `std::visit`s each into `Estimator::push()`. Arrival order is enough: aiding
+samples are re-ordered by time inside the estimator, and IMU samples, which must be in order, come
+from a single producer. Size the queue for the longest stall of the estimator thread, and count
+failed pushes.
+
+**Drivers as processes: one `grape::spmcq` ring per device.** This decouples devices best. Each
+device process owns a `spmcq::Writer` and writes its sample structures as frames; the estimator, a
+logger and a live plot each connect their own `spmcq::Reader`, and a slow reader never stalls a
+driver. Things to get right:
+
+- **Never skip IMU samples.** Read the IMU ring with `Reader::Policy::Next`, not `Latest`: the
+  filter integrates every increment. Treat `Status::Dropped` on the IMU as a gap in the data (count
+  it; after a long gap, re-create the estimator to re-align). Dropped GNSS, barometer or
+  magnetometer frames are harmless.
+- **Frames are bytes.** The sample structures are copied as raw bytes, so they must stay trivially
+  copyable: guard them with `static_assert(std::is_trivially_copyable_v<ImuSample>)` and so on.
+  Put a format version in the ring's metadata, so that a reader built against different structures
+  refuses to connect.
+- **Time stamps are comparable across processes.** `steady_clock` is `CLOCK_MONOTONIC`, which is
+  system-wide on Linux, so stamps taken in different driver processes share one time base.
+- **Poll in a fixed order.** In each cycle, drain the aiding readers first, then the IMU reader, so
+  that aiding samples are buffered before the IMU sample that advances the fusion horizon past them
+  (as [`example.cpp`](../examples/example.cpp) does).
+- **Publish the output the same way.** The estimator node can write each `Estimate` into its own
+  ring, for controllers, telemetry and visualisation to read.
+
+**Record and replay.** Recording the device rings to a file, and replaying them into an
+`Estimator` offline, gives repeatable runs on real data: the way to tune the filter
+([tuning.md](./tuning.md)) without flying for every change.
 
 ## Relation to the `feat/ahrs` branch
 
