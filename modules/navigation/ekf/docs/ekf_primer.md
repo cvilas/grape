@@ -227,6 +227,24 @@ combines raw samples without losing motion: rotations compose as `C ← C Exp(Δ
 `Δv_i` is rotated into the frame at the start of the filter period before it is summed. Summing raw
 `Δθ` instead would be wrong whenever the rotation axis changes (the coning error).
 
+**Coning and sculling.** When the rotation axis itself turns, as it does under vibration, rotations
+do not commute. A summed `Δθ` then misses a rotation, and the error builds into attitude drift
+(coning). Rotation and acceleration together make the matching velocity error (sculling).
+Responsibility is split:
+
+- **Between raw samples**, the down-sampler handles both exactly: rotations compose on SO(3), and
+  each `Δv_i` is rotated by the attitude reached so far.
+- **Within a raw sample**, the driver handles them. The contract is that `Δθ` is the rotation over
+  the interval and `Δv` is resolved at its start. `ImuSample::fromRates()` meets it to second order
+  for a rate constant over the interval. It cannot know how the rate changed in between.
+
+A driver can do better than constant rates. Savage's two-sample algorithm assumes the rate varies
+linearly, and adds `(1/12) Δθ_(i-1) x Δθ_i` to each rotation increment (Savage 1998). PX4 applies a
+correction of this kind in its driver-side integrator (`IntegratorConing`), not in EKF2. The term
+is small when `|Δθ|` per sample is small. Reading the IMU at 1 kHz or more, as a Pi 5 can, leaves
+little to correct on a ground robot. It matters for high-rate vibration with a slow output rate,
+such as a 200 Hz IMU on a multirotor.
+
 ### 5.2 The strapdown equations
 
 The nominal state is propagated with the full nonlinear equations
@@ -595,6 +613,8 @@ Test ratio | Normalised innovation squared over the gate; above 1 is rejected
   filtering from the ground up.
 - G. J. Bierman, "Factorization Methods for Discrete Sequential Estimation", Academic Press, 1977.
   Sequential scalar updates, and why numerical form matters.
+- P. G. Savage, "Strapdown Inertial Navigation Integration Algorithm Design, Part 1: Attitude
+  Algorithms", Journal of Guidance, Control, and Dynamics 21(1), 1998. Coning compensation.
 - NIMA TR8350.2, "Department of Defense World Geodetic System 1984", 3rd ed., 2000.
 - PX4 EKF2 source: `src/modules/ekf2/EKF/` in the PX4-Autopilot repository, and its derivation in
   `EKF/python/ekf_derivation/derivation.py` (SymForce).
