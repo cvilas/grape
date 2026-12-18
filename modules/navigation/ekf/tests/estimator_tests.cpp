@@ -81,13 +81,16 @@ auto errors(const ekf::Estimate& est, const ekf::Truth& truth) -> Errors {
 struct Sources {
   bool gnss_heading{ true };
   bool mag{ true };
-  double gnss_outage_start{ -1. };  //!< (s)
-  double gnss_outage_end{ -1. };    //!< (s)
-  double imu_outage_start{ -1. };   //!< No samples at all, as when a reader is lapped (s)
-  double imu_outage_end{ -1. };     //!< (s)
-  double baro_step{ 0. };           //!< Added to barometer readings from baro_step_start (m)
-  double baro_step_start{ -1. };    //!< (s)
-  bool poisoned{ false };           //!< Push a non-finite copy of every sample before it
+  double gnss_outage_start{ -1. };      //!< (s)
+  double gnss_outage_end{ -1. };        //!< (s)
+  double imu_outage_start{ -1. };       //!< No samples at all, as when a reader is lapped (s)
+  double imu_outage_end{ -1. };         //!< (s)
+  double baro_step{ 0. };               //!< Added to barometer readings from baro_step_start (m)
+  double baro_step_start{ -1. };        //!< (s)
+  bool poisoned{ false };               //!< Push a non-finite copy of every sample before it
+  double mag_disturbance{ 0. };         //!< Added to the body-z magnetometer reading, over (T):
+  double mag_disturbance_start{ -1. };  //!< (s)
+  double mag_disturbance_end{ -1. };    //!< (s)
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -124,7 +127,12 @@ auto fly(const ekf::SimulationConfig& sim_config, const ekf::Config& config, dou
       push(baro);
     }
     if (samples.mag && sources.mag) {
-      push(*samples.mag);
+      auto mag = *samples.mag;
+      if ((now >= sources.mag_disturbance_start) && (now < sources.mag_disturbance_end)) {
+        mag.field = linalg::Vector3<ekf::Body>{ mag.field.coordinates() +
+                                                Vec3{ 0., 0., sources.mag_disturbance } };
+      }
+      push(mag);
     }
     push(samples.imu);
     if (const auto est = estimator->estimate(); est && (now >= next_observation)) {
@@ -182,6 +190,11 @@ TEST_CASE("Invalid configurations are refused", "[ekf][estimator]") {
 
   config = ekf::Config{};
   config.mag.declination = std::numeric_limits<double>::infinity();
+  CHECK_FALSE(ekf::Estimator::create(config).has_value());
+
+  // A GNSS accuracy limit that no fix can meet
+  config = ekf::Config{};
+  config.gnss.max_speed_accuracy = -1.;
   CHECK_FALSE(ekf::Estimator::create(config).has_value());
 }
 
@@ -379,6 +392,38 @@ TEST_CASE("The height reference recovers from a step in its reading", "[ekf][est
                        [](const Errors& /*err*/) {});
   CHECK(est.status().baro.resets == 1);
   CHECK(est.status().baro.fusing);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("A heading-only magnetometer keeps a field disturbance out of tilt", "[ekf][estimator]") {
+  // A field disturbance along body z, as from steel underfoot, in the banked turns. A full update
+  // turns it into tilt; a heading-only one should not, and should cost nothing undisturbed.
+  const auto sim = ekf::SimulationConfig{};
+  const auto worst_tilt = [&sim](ekf::MagFusion fusion, double disturbance) {
+    auto config = ekf::test::matchingConfig(sim);
+    config.mag.fusion = fusion;
+    auto worst = 0.;
+    fly(sim, config, 70.,
+        {
+            .gnss_heading = false,
+            .mag_disturbance = disturbance,
+            .mag_disturbance_start = 30.,
+            .mag_disturbance_end = 50.,
+        },
+        [&worst](const Errors& err) {
+          if (err.time > 20.) {
+            worst = std::max(worst, std::hypot(err.attitude(0), err.attitude(1)));
+          }
+        });
+    return worst;
+  };
+  static constexpr auto DISTURBANCE = 4e-6;  // T, about a tenth of the Earth field
+  const auto full = worst_tilt(ekf::MagFusion::Full, DISTURBANCE);
+  const auto heading_only = worst_tilt(ekf::MagFusion::HeadingOnly, DISTURBANCE);
+  INFO("worst tilt: full " << full / DEG << " deg, heading-only " << heading_only / DEG << " deg");
+  CHECK(heading_only < 0.75 * full);
+  CHECK(heading_only < 1. * DEG);
+  CHECK(worst_tilt(ekf::MagFusion::HeadingOnly, 0.) < 0.7 * DEG);
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)

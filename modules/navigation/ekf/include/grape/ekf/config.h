@@ -35,8 +35,9 @@ enum class HeightReference : std::uint8_t { Baro, Gnss };
 enum class MagFusion : std::uint8_t {
   Disabled,     //!< Not used
   Full,         //!< Three-axis fusion: corrects heading, tilt, field and offset
-  HeadingOnly,  //!< Three-axis fusion that may not correct tilt: magnetic disturbances, which
-                //!< mostly distort inclination, cannot tilt the attitude
+  HeadingOnly,  //!< Three-axis fusion that corrects only heading, body-z gyro bias, field and
+                //!< offset: magnetic disturbances, which mostly distort inclination, cannot tilt
+                //!< the attitude
 };
 
 // Defaults are documented tuning values, not magic numbers

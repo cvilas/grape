@@ -516,9 +516,15 @@ smoothness.
 ### 8.6 Magnetometer modes
 
 The magnetometer is the most easily disturbed sensor. `MagFusion::Full` lets it correct every
-state. `MagFusion::HeadingOnly` masks out tilt and the gyro biases coupled to it: magnetic
-disturbances mostly change the field's inclination, which a full update would turn into a tilt
-error. When dual-antenna GNSS is providing heading, the magnetometer only learns the field and its
+state. Magnetic disturbances mostly change the field's inclination, which a full update turns into
+a tilt error. `MagFusion::HeadingOnly` lets the magnetometer correct only heading, the body-z gyro
+bias that heading drifts with, the Earth field and the offset. Masking tilt alone is not enough.
+Velocity, position and accelerometer bias are correlated with tilt, so correcting them carries
+the disturbance into tilt at the next GNSS update. In the simulated turns, with a 4 µT
+disturbance, tilt errors reach 1.5° with full fusion. They reach 2.6° with tilt and gyro biases
+masked, and 0.9° with this mask, which matches full fusion when undisturbed. The body-z bias
+leaks `sin(bank)` of its correction into tilt. That is small for a ground robot; removing it would
+need the gain projected onto the body-resolved down axis, which a mask cannot express. When dual-antenna GNSS is providing heading, the magnetometer only learns the field and its
 offset (section 6.4), so that it is calibrated if GNSS heading is lost.
 
 ## 9. Observability: what each sensor tells the filter

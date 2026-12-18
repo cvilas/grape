@@ -117,4 +117,20 @@ auto fuse(Covariance& covariance, std::span<const ScalarObservation> observation
   return result;
 }
 
+//-------------------------------------------------------------------------------------------------
+void resetToObservation(Covariance& covariance, std::size_t index, const ScalarObservation& obs) {
+  // Expanding A P Aᵀ: row and column i lose (P Hᵀ) / H_i; element (i, i) becomes
+  // P_ii - 2 (P Hᵀ)_i / H_i + (H P Hᵀ + R) / H_i²
+  const auto h_i = obs.jacobian(index);
+  const auto cov_h = covariance * obs.jacobian;
+  const auto innov_var = linalg::dot(obs.jacobian, cov_h) + obs.variance;
+  const auto diagonal =
+      covariance(index, index) - (2. * cov_h(index) / h_i) + (innov_var / (h_i * h_i));
+  for (auto j = 0UZ; j < state::SIZE; ++j) {
+    covariance(index, j) -= cov_h(j) / h_i;
+    covariance(j, index) = covariance(index, j);
+  }
+  covariance(index, index) = diagonal;
+}
+
 }  // namespace grape::ekf

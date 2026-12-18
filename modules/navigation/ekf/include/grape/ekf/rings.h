@@ -95,18 +95,26 @@ auto createWriter(std::string_view name = Ring<T>::NAME) -> std::expected<spmcq:
 }
 
 //-------------------------------------------------------------------------------------------------
+/// Checks that a connected ring carries frames of type T
+/// @return The reader, or an error if the ring carries another format
+template <Frame T>
+auto checkFormat(spmcq::Reader&& reader, std::string_view name = Ring<T>::NAME)
+    -> std::expected<spmcq::Reader, Error> {
+  const auto tag = formatTag<T>();
+  if (!std::ranges::equal(reader.metadata(), std::as_bytes(std::span{ tag }))) {
+    return std::unexpected(Error{ "'", name, "' carries another format than ", tag });
+  }
+  return std::move(reader);
+}
+
+//-------------------------------------------------------------------------------------------------
 /// Connects to the ring for frame type T
-/// @return A reader, or an error if the ring does not exist or carries another format
+/// @return A reader, or an error if the ring does not exist, is not ready, or carries another
+/// format
 template <Frame T>
 auto connectReader(std::string_view name = Ring<T>::NAME) -> std::expected<spmcq::Reader, Error> {
-  const auto tag = formatTag<T>();
   return spmcq::Reader::connect(name).and_then(
-      [&](spmcq::Reader&& reader) -> std::expected<spmcq::Reader, Error> {
-        if (!std::ranges::equal(reader.metadata(), std::as_bytes(std::span{ tag }))) {
-          return std::unexpected(Error{ "'", name, "' carries another format than ", tag });
-        }
-        return std::move(reader);
-      });
+      [name](spmcq::Reader&& reader) { return checkFormat<T>(std::move(reader), name); });
 }
 
 //-------------------------------------------------------------------------------------------------

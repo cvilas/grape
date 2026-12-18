@@ -162,8 +162,8 @@ private:
   void resetBlock(StateBlock block, double variance);
   void resetHorizontal(const GnssSample& sample, double position_variance,
                        double velocity_variance);
-  /// Turns the heading by `heading_error` (rad) and sets its variance
-  void resetHeading(double heading_error, double variance);
+  /// Turns the attitude, and the Earth field with it, about down by `angle` (rad)
+  void turnHeading(double angle);
   /// Sets the altitude to a reading of the source `to`, and shifts the other sources' offsets
   void resetAltitude(double altitude, double variance, const HeightSource& to);
   /// @return true if the aid was fused, or reset, within the reset timeout
