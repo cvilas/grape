@@ -156,6 +156,38 @@ TEST_CASE("An outlier is rejected and changes nothing", "[ekf][kalman_update]") 
 }
 
 //-------------------------------------------------------------------------------------------------
+TEST_CASE("A reset to an observation keeps the correlations it should", "[ekf][kalman_update]") {
+  auto rng = std::mt19937_64{ 6 };
+  const auto prior = randomCovariance(rng);
+  const auto obs = randomObservation(rng);
+  static constexpr auto INDEX = 2UZ;
+  const auto h_i = obs.jacobian(INDEX);
+
+  // The definition: P ← A P Aᵀ + (R / H_i²) e_i e_iᵀ, with A = I - e_i H / H_i
+  auto a_mat = linalg::identity<SIZE>();
+  for (auto j = 0UZ; j < SIZE; ++j) {
+    a_mat(INDEX, j) -= obs.jacobian(j) / h_i;
+  }
+  auto noise = Covariance{};
+  noise(INDEX, INDEX) = obs.variance / (h_i * h_i);
+  auto cov = prior;
+  ekf::resetToObservation(cov, INDEX, obs);
+  checkNear(cov, (a_mat * prior * linalg::transpose(a_mat)) + noise, 1e-9);
+  checkNear(cov, linalg::transpose(cov), 0.);
+
+  // An observation of the element alone leaves it uncorrelated, with the measurement's variance
+  auto direct = ScalarObservation{};
+  direct.jacobian(INDEX) = 1.;
+  direct.variance = 0.3;
+  cov = prior;
+  ekf::resetToObservation(cov, INDEX, direct);
+  for (auto j = 0UZ; j < SIZE; ++j) {
+    INFO("element " << j);
+    CHECK(cov(INDEX, j) == Approx((j == INDEX) ? 0.3 : 0.).epsilon(0.).margin(1e-15));
+  }
+}
+
+//-------------------------------------------------------------------------------------------------
 TEST_CASE("A covariance that is not positive definite is detected", "[ekf][kalman_update]") {
   auto cov = linalg::identity<SIZE>();
   cov(0, 0) = -1.;

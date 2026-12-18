@@ -96,12 +96,13 @@ constexpr auto NO_GATE = std::numeric_limits<double>::infinity();
 /// Heading uncertainty after initialising from the magnetometer (rad)
 constexpr auto MAG_HEADING_STD = 0.2;
 
-/// Heading-only magnetometer fusion may not correct tilt, nor the gyro biases that tilt couples to
-constexpr auto MAG_HEADING_ONLY_MASK = StateMask{ ALL_STATES }
-                                           .reset(state::ATTITUDE.index)
-                                           .reset(state::ATTITUDE.index + 1UZ)
-                                           .reset(state::GYRO_BIAS.index)
-                                           .reset(state::GYRO_BIAS.index + 1UZ);
+/// Heading-only magnetometer fusion corrects heading, the gyro bias it drifts with, and the field
+/// and offset. Not tilt, nor the states correlated with it (velocity, position, accelerometer
+/// bias): through them a field disturbance would reach tilt anyway. Body z is the gyro axis that
+/// heading drifts with near level. Banked by φ, sin φ of its correction goes into tilt instead;
+/// removing that needs a projection of the gain onto the body-resolved down axis, not a mask.
+constexpr auto MAG_HEADING_ONLY_MASK =
+    maskOf(state::MAG_FIELD, state::MAG_BIAS).set(state::HEADING).set(state::GYRO_BIAS.index + 2UZ);
 
 /// Magnetometer fusion that only learns the field, when another source owns heading
 constexpr auto MAG_FIELD_ONLY_MASK = maskOf(state::MAG_FIELD, state::MAG_BIAS);
@@ -393,14 +394,21 @@ void Estimator::controlGnssHeading() {
   }
   const auto& cfg = config_.gnss_heading;
   const auto variance = square(std::max(sample->accuracy, cfg.min_std));
-  const auto obs = gnssHeading(state_, sample->heading, cfg.baseline.coordinates(), variance);
+  const auto observe = [&] {
+    return gnssHeading(state_, sample->heading, cfg.baseline.coordinates(), variance);
+  };
+  const auto obs = observe();
   if (!obs) {
     return;  // The baseline is tilted near vertical: its azimuth says nothing about heading
   }
   auto& aid = status_.gnss_heading;
   if (!status_.heading_from_gnss || !recentlyFused(aid)) {
-    // First sample, or rejected for too long: align heading to it
-    resetHeading(obs->innovation, variance);
+    // First sample, or rejected for too long: align heading to it. The heading error is then that
+    // of the measurement, plus what tilt errors do to the azimuth of a baseline that is not level.
+    turnHeading(obs->innovation);
+    if (const auto turned = observe()) {
+      resetToObservation(covariance_, state::HEADING, *turned);
+    }
     status_.heading_from_gnss = true;
     aid.last_fused = status_.fusion_time;
     ++aid.resets;
@@ -599,16 +607,14 @@ void Estimator::resetHorizontal(const GnssSample& sample, double position_varian
 }
 
 //-------------------------------------------------------------------------------------------------
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-void Estimator::resetHeading(double heading_error, double variance) {
+void Estimator::turnHeading(double angle) {
   // Rotate the attitude about down. The Earth field state turns with it, so the magnetometer stays
   // consistent with the new heading. Their errors, both resolved in NED, turn too.
-  const auto rotation_ned = Vec3{ 0., 0., heading_error };
+  const auto rotation_ned = Vec3{ 0., 0., angle };
   const auto turn = expMatrix(rotation_ned);
   state_.attitude = linalg::normalized(expQuaternion(rotation_ned) * state_.attitude);
   state_.mag_field = turn * state_.mag_field;
   transformBlocks(covariance_, turn, { state::ATTITUDE, state::MAG_FIELD });
-  resetBlock(StateBlock{ .index = state::HEADING, .size = 1 }, variance);
 }
 
 //-------------------------------------------------------------------------------------------------

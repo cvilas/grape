@@ -65,36 +65,34 @@ struct Inputs {
 };
 
 //-------------------------------------------------------------------------------------------------
-/// Waits for a driver to create its ring
-/// @return false if asked to exit while waiting
-auto waitForRing(std::string_view name) -> bool {
+/// Connects to the ring for frame type T, waiting for its writer. A writer creates its ring before
+/// it initialises it, so a ring that exists may not be ready: retry until it connects. A ring of
+/// another format is a build mismatch, not a race, and ends the node.
+/// @return The reader, or std::nullopt if asked to exit while waiting
+template <rings::Frame T>
+auto waitForReader() -> std::optional<Reader> {
   static constexpr auto RETRY_PERIOD = std::chrono::milliseconds{ 100 };
-  if (!Reader::exists(name)) {
-    std::println("Waiting for ring '{}'..", name);
-  }
-  while (!Reader::exists(name)) {
-    if (s_exit.test()) {
-      return false;
+  const auto name = rings::Ring<T>::NAME;
+  for (auto waiting = false; !s_exit.test(); waiting = true) {
+    if (auto reader = Reader::connect(name)) {
+      auto checked = rings::checkFormat<T>(*std::move(reader));
+      if (!checked) {
+        grape::panic(std::string{ checked.error().message() });
+      }
+      return std::move(checked).value();
+    }
+    if (!waiting) {
+      std::println("Waiting for ring '{}'..", name);
     }
     std::this_thread::sleep_for(RETRY_PERIOD);
   }
-  return true;
+  return std::nullopt;
 }
 
 //-------------------------------------------------------------------------------------------------
 template <rings::Frame T>
-auto connect() -> Reader {
-  auto reader = rings::connectReader<T>();
-  if (!reader) {
-    grape::panic(std::string{ reader.error().message() });
-  }
-  return std::move(reader).value();
-}
-
-//-------------------------------------------------------------------------------------------------
-template <rings::Frame T>
-auto connectIf(bool used) -> std::optional<Reader> {
-  return used ? std::optional{ connect<T>() } : std::nullopt;
+auto waitForReaderIf(bool used) -> std::optional<Reader> {
+  return used ? waitForReader<T>() : std::nullopt;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -159,8 +157,10 @@ private:
   /// estimator carries on: GNSS is rejected until the reset timeout, then the states it observes
   /// are reset to it. A robot cannot stop to re-align mid-mission.
   void pushImu(const ekf::ImuSample& sample) {
-    // A sample integrates over (time - delta_time, time]: a whole sample missing is a gap
-    if (last_imu_ && ((sample.time - sample.delta_time) - *last_imu_ > sample.delta_time)) {
+    // A sample integrates over (time - delta_time, time]. One whole sample missing leaves a gap of
+    // delta_time before it; half a sample tells that apart from timing jitter.
+    static constexpr auto HALF = 0.5;
+    if (last_imu_ && ((sample.time - sample.delta_time) - *last_imu_ > sample.delta_time * HALF)) {
       imu_gaps_.fetch_add(1, std::memory_order_relaxed);
     }
     last_imu_ = sample.time;
@@ -229,34 +229,33 @@ auto main(int argc, const char* argv[]) -> int {
       grape::panic(std::string{ estimator.error().message() });
     }
 
-    const auto mag_used = (config.mag.fusion != ekf::MagFusion::Disabled);
-    for (const auto& [name, used] : {
-             std::pair{ rings::Ring<ekf::ImuSample>::NAME, true },
-             std::pair{ rings::Ring<ekf::GnssSample>::NAME, config.gnss.enabled },
-             std::pair{ rings::Ring<ekf::GnssHeadingSample>::NAME, config.gnss_heading.enabled },
-             std::pair{ rings::Ring<ekf::BaroSample>::NAME, config.baro.enabled },
-             std::pair{ rings::Ring<ekf::MagSample>::NAME, mag_used },
-         }) {
-      if (used && !waitForRing(name)) {
-        return EXIT_SUCCESS;
-      }
+    // Every enabled source, before the estimator starts
+    auto imu = waitForReader<ekf::ImuSample>();
+    auto gnss = waitForReaderIf<ekf::GnssSample>(config.gnss.enabled);
+    auto gnss_heading = waitForReaderIf<ekf::GnssHeadingSample>(config.gnss_heading.enabled);
+    auto baro = waitForReaderIf<ekf::BaroSample>(config.baro.enabled);
+    auto mag = waitForReaderIf<ekf::MagSample>(config.mag.fusion != ekf::MagFusion::Disabled);
+    if (s_exit.test() || !imu) {
+      return EXIT_SUCCESS;  // asked to exit while waiting
     }
     auto output = rings::createWriter<ekf::Estimate>();
     if (!output) {
       grape::panic(std::string{ output.error().message() });
     }
-    auto node =
-        Node{ *std::move(estimator),
-              Inputs{
-                  .imu = connect<ekf::ImuSample>(),
-                  .gnss = connectIf<ekf::GnssSample>(config.gnss.enabled),
-                  .gnss_heading = connectIf<ekf::GnssHeadingSample>(config.gnss_heading.enabled),
-                  .baro = connectIf<ekf::BaroSample>(config.baro.enabled),
-                  .mag = connectIf<ekf::MagSample>(mag_used),
-              },
-              std::move(output).value() };
+    auto node = Node{ *std::move(estimator),
+                      Inputs{
+                          .imu = *std::move(imu),
+                          .gnss = std::move(gnss),
+                          .gnss_heading = std::move(gnss_heading),
+                          .baro = std::move(baro),
+                          .mag = std::move(mag),
+                      },
+                      std::move(output).value() };
     // The main thread watches the output like any other reader would
-    auto monitor = connect<ekf::Estimate>();
+    auto monitor = waitForReader<ekf::Estimate>();
+    if (!monitor) {
+      return EXIT_SUCCESS;
+    }
 
     auto thread = grape::realtime::Thread({
         .setup = setupRealtime,
@@ -282,7 +281,7 @@ auto main(int argc, const char* argv[]) -> int {
       std::this_thread::sleep_for(PRINT_PERIOD);
       // Latest re-reads the newest frame: a new estimate is one with a new time
       const auto estimate =
-          rings::read<ekf::Estimate>(monitor, grape::spmcq::Reader::Policy::Latest);
+          rings::read<ekf::Estimate>(*monitor, grape::spmcq::Reader::Policy::Latest);
       if (estimate && (estimate->time != last_printed)) {
         printEstimate(*estimate, node);
         last_printed = estimate->time;

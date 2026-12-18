@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -73,5 +74,18 @@ struct FusionResult {
 /// variance, but their uncertainty is still accounted for (Schmidt-Kalman 'consider' states).
 [[nodiscard]] auto fuse(Covariance& covariance, std::span<const ScalarObservation> observations,
                         double gate, const StateMask& mask = ALL_STATES) -> FusionResult;
+
+/// Updates P for a reset of element `index` of the nominal state to agree with an observation, as
+/// when a sensor that was rejected for too long is trusted again. The caller moves the nominal
+/// state by innovation / H_i. The error left in element i is what the other states in H contribute,
+/// plus measurement noise:
+///
+///   δx_i ← δx_i - (H δx + ν) / H_i,  so  P ← A P Aᵀ + (R / H_i²) e_i e_iᵀ,  A = I - e_i H / H_i
+///
+/// For an observation of element i alone (H = e_i) this is the usual reset: element i becomes
+/// uncorrelated, with variance R. Otherwise it keeps the correlations it should: a heading reset
+/// from a tilted antenna baseline inherits the tilt uncertainty. O(n²).
+/// Precondition: H_i is not zero.
+void resetToObservation(Covariance& covariance, std::size_t index, const ScalarObservation& obs);
 
 }  // namespace grape::ekf

@@ -24,7 +24,8 @@ inline void checkNear(const linalg::Matrix<R, C>& actual, const linalg::Matrix<R
   for (auto row = 0UZ; row < R; ++row) {
     for (auto col = 0UZ; col < C; ++col) {
       INFO("element (" << row << ", " << col << ")");
-      CHECK(actual(row, col) == Catch::Approx(expected(row, col)).margin(tol));
+      // Absolute tolerance only: Approx also has a relative one by default (100 float epsilons)
+      CHECK(actual(row, col) == Catch::Approx(expected(row, col)).epsilon(0.).margin(tol));
     }
   }
 }
