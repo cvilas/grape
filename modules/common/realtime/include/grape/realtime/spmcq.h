@@ -26,10 +26,12 @@
 /// - The ring buffer outlives its Writer, so that Readers survive a Writer restart. A Writer
 ///   created with the name, configuration and metadata of an existing ring continues it, and its
 ///   Readers read on as if nothing happened, whether the last Writer exited or crashed. A Writer
-///   with a different configuration or metadata replaces the ring; Readers of the old one see
-///   Reader::isRetired() and must reconnect. Writer::remove() deletes a ring.
-/// - Only a single Writer is allowed at a time. create() fails while another Writer is alive. Which
-///   Writer is alive is an OS lock on the ring, which the OS releases however the Writer exits.
+///   with a different configuration or metadata replaces the ring, and Writer::remove() deletes
+///   it; either way, Readers of the old one see Reader::isRetired() and must reconnect.
+/// - Only a single Writer is allowed at a time. create() fails while another Writer is alive. The
+///   Writer owns an OS lock on the ring, which the OS releases however the Writer exits. Creating,
+///   replacing and removing a ring all happen under that lock, so they cannot interleave. A child
+///   forked without exec shares the lock: it keeps the Writer alive after its parent exits.
 /// - The Writer always succeeds and are not blocked by slow Readers. When the buffer is full, it
 ///   wraps around to continue writing from the beginning of the ring buffer.
 /// - Multiple independent Readers are supported, each tracking their own read position.
@@ -65,7 +67,7 @@ public:
       -> std::expected<Writer, Error>;
 
   /// Deletes a ring buffer, unless a writer is alive. Readers still connected keep reading what it
-  /// held; new readers cannot connect.
+  /// held, and see it retired; new readers cannot connect.
   /// @param name Identifying name of the buffer
   /// @return nothing if removed, else an error
   [[nodiscard]] static auto remove(std::string_view name) -> std::expected<void, Error>;
@@ -124,7 +126,8 @@ public:
 
   /// Open an existing buffer for reading.
   /// @param name Identifying name of the buffer
-  /// @return A Reader on success, or an error if the buffer does not exist or is incompatible
+  /// @return A Reader on success, or an error if the buffer does not exist or is incompatible. A
+  /// buffer that is not ready (its writer is starting) or retired is refused too: retry.
   [[nodiscard]] static auto connect(std::string_view name) -> std::expected<Reader, Error>;
 
   /// @return buffer configuration parameters
@@ -133,13 +136,14 @@ public:
   /// @return static user data associated with the buffer
   [[nodiscard]] auto metadata() const -> std::span<const std::byte>;
 
-  /// @return true if a writer is alive on this ring. False once it exits, however it exits; a
-  /// writer that restarts with the same configuration continues the ring, and this reader with it.
+  /// @return true if a writer is alive on this ring (or briefly, while one starts, or the ring is
+  /// removed). False once it exits, however it exits; a writer that restarts with the same
+  /// configuration continues the ring, and this reader with it.
   /// @note Makes a system call: keep it out of real-time loops.
   [[nodiscard]] auto hasWriter() const -> bool;
 
-  /// @return true if a writer with a different configuration or metadata has replaced this ring.
-  /// It will receive no more frames: connect() again to read the new one.
+  /// @return true if this ring was removed, or replaced by a writer with a different configuration
+  /// or metadata. It will receive no more frames: connect() again to read the new one.
   [[nodiscard]] auto isRetired() const -> bool;
 
   /// Attempt to read the next unread frame in-place.
