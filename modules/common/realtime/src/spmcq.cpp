@@ -49,6 +49,15 @@ struct Control {
 };
 
 //-------------------------------------------------------------------------------------------------
+/// Readers load the control block's shared words atomically, at any time: every other access must
+/// be atomic too
+auto load(const std::uint64_t& word) -> std::uint64_t {
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+  return std::atomic_ref<std::uint64_t>{ const_cast<std::uint64_t&>(word) }.load(
+      std::memory_order_acquire);
+}
+
+//-------------------------------------------------------------------------------------------------
 /// @return true if an existing region holds a ring that the writer can continue: initialised, not
 /// retired, with the same configuration, metadata and layout
 auto isCompatible(std::span<const std::byte> shm, const grape::spmcq::Config& config,
@@ -58,7 +67,7 @@ auto isCompatible(std::span<const std::byte> shm, const grape::spmcq::Config& co
   }
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
   const auto* ctrl = reinterpret_cast<const Control*>(shm.data());
-  return (ctrl->magic == Control::MAGIC) && (ctrl->retired == 0U) &&
+  return (load(ctrl->magic) == Control::MAGIC) && (load(ctrl->retired) == 0U) &&
          (ctrl->config.frame_length == config.frame_length) &&
          (ctrl->config.num_frames == config.num_frames) && (ctrl->frames_offset == frames_offset) &&
          (ctrl->metadata_length == metadata.size_bytes()) &&
@@ -78,7 +87,7 @@ auto isLegacy(std::span<const std::byte> shm) -> bool {
   }
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
   const auto* ctrl = reinterpret_cast<const Control*>(shm.data());
-  return ctrl->magic == LEGACY_MAGIC;
+  return load(ctrl->magic) == LEGACY_MAGIC;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -92,16 +101,14 @@ auto legacyError(const std::string& shm_name) -> grape::Error {
 
 //-------------------------------------------------------------------------------------------------
 /// Writes the control block and metadata of a new, zero-filled ring, then marks it ready for
-/// readers: magic stays zero until then.
+/// readers: magic stays zero until then. The words readers share, already zero, are not written.
 void initialise(std::span<std::byte> shm, const grape::spmcq::Config& config,
                 std::span<const std::byte> metadata, std::size_t frames_offset) {
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
   auto* ctrl = reinterpret_cast<Control*>(shm.data());
   ctrl->config = config;
-  ctrl->write_count = 0U;
   ctrl->metadata_length = metadata.size_bytes();
   ctrl->frames_offset = frames_offset;
-  ctrl->retired = 0U;
   std::ranges::copy(metadata, shm.subspan(sizeof(Control)).begin());
   std::atomic_ref<std::uint64_t>(ctrl->magic).store(Control::MAGIC, std::memory_order_release);
 }
@@ -240,11 +247,11 @@ auto Reader::connect(std::string_view name) -> std::expected<Reader, Error> {
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
   auto* ctrl = reinterpret_cast<Control*>(shm.data());
 
-  const auto magic = std::atomic_ref<std::uint64_t>(ctrl->magic).load(std::memory_order_acquire);
+  const auto magic = load(ctrl->magic);
   if (magic != Control::MAGIC) {
     return std::unexpected{ Error{ std::format("'{}' is not ready", name) } };
   }
-  if (std::atomic_ref<std::uint64_t>(ctrl->retired).load(std::memory_order_acquire) != 0U) {
+  if (load(ctrl->retired) != 0U) {
     return std::unexpected{ Error{ std::format("'{}' is retired: connect again", name) } };
   }
   const auto& config = ctrl->config;
