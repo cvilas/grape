@@ -1,0 +1,204 @@
+# Design
+
+## Scope
+
+An inertial navigation filter for a vehicle with an IMU, GNSS (position, velocity and dual-antenna
+heading), a barometer and a magnetometer, following the design of PX4 EKF2 (v1.15 to v1.18). It is
+written to be read: [the primer](./ekf_primer.md) explains the theory, and each part of the code
+maps to one idea. It is also written to be used, as the core of a state estimator on a Raspberry Pi
+5.
+
+Goals, in order:
+
+1. **Correct and consistent.** Errors match the reported covariance. Every Jacobian is tested
+   against numerical derivatives; the estimator is tested against a simulated flight.
+2. **Decoupled from hardware.** The estimator consumes plain data structures in SI units. Drivers,
+   threads and I/O live outside the module.
+3. **Readable.** One concept per file, pure functions where possible, and comments that say why.
+4. **Fast enough without tricks.** Double precision and dense matrices. No code generation.
+
+## Source layout
+
+File | Responsibility | Depends on
+-----|----------------|-----------
+[`types.h`](../include/grape/ekf/types.h) | Frames, sample structures, time | linalg
+[`so3.h`](../include/grape/ekf/so3.h) | Exp, Log, skew, Euler angles | linalg
+[`geodesy.h`](../include/grape/ekf/geodesy.h) | WGS-84: radii, gravity, Earth and transport rate, displacements | so3
+[`state.h`](../include/grape/ekf/state.h) | Nominal state, error-state layout, `inject` (⊞) and `difference` (⊟) | geodesy
+[`propagation.h`](../include/grape/ekf/propagation.h) | Strapdown equations, F, Q, covariance prediction | state
+[`kalman_update.h`](../include/grape/ekf/kalman_update.h) | Sequential gated Joseph update with masks | state
+[`observation_models.h`](../include/grape/ekf/observation_models.h) | h(x), H and R for each sensor | state
+[`imu_down_sampler.h`](../include/grape/ekf/imu_down_sampler.h) | IMU rate to filter rate | so3
+[`time_buffer.h`](../include/grape/ekf/time_buffer.h) | Fixed-capacity time-ordered ring buffer | types
+[`height_bias_estimator.h`](../include/grape/ekf/height_bias_estimator.h) | Offset of a height source | types
+[`config.h`](../include/grape/ekf/config.h) | Configuration, defaults, validation | base
+[`estimator.h`](../include/grape/ekf/estimator.h) | Timing, alignment, sensor logic, resets: the public entry point | all above
+[`simulation.h`](../include/grape/ekf/simulation.h) | Simulated flight and sensors, for tests and learning | geodesy
+
+The lower layers are pure functions of their arguments. `Estimator` is the only stateful class with
+logic, and the only one most users need.
+
+## Interface
+
+```cpp
+auto estimator = grape::ekf::Estimator::create(config);  // std::expected<Estimator, Error>
+estimator->push(imu_sample);      // drives the filter
+estimator->push(gnss_sample);     // buffered until the fusion horizon reaches it
+estimator->push(heading_sample);
+estimator->push(baro_sample);
+estimator->push(mag_sample);
+if (const auto est = estimator->estimate()) { /* attitude, velocity, position, 1σ */ }
+const auto& status = estimator->status();  // per-sensor fused/rejected/reset counters
+```
+
+- **Samples are data, not devices.** `ImuSample`, `GnssSample`, `GnssHeadingSample`, `BaroSample`
+  and `MagSample` ([`types.h`](../include/grape/ekf/types.h)) hold SI quantities in the IMU's body
+  frame. A driver for any chip fills one in.
+- **Time stamps** are `std::chrono::steady_clock` time points (CLOCK_MONOTONIC on Linux): the
+  instant the sample was valid, as far as the driver knows. Each sensor's `delay` in `Config` is
+  subtracted to account for latency the driver cannot see.
+- **Configuration is validated once**, in `Estimator::create()`, which returns an error instead of
+  an estimator that would misbehave. Lever arms and the dual-antenna baseline are typed
+  displacements (`Displacement<Body, Body, PrimaryAntenna>`), so they cannot be swapped.
+- **No allocation after construction**, and no exceptions on the update path: suitable for a
+  real-time thread.
+- **Not thread safe.** Feed one estimator from one thread.
+
+## Data flow and timing
+
+```mermaid
+flowchart LR
+  subgraph drivers [Drivers: outside the module]
+    IMU; GNSS; BARO[Barometer]; MAG[Magnetometer]
+  end
+  IMU -->|ImuSample| DS[ImuDownSampler]
+  DS -->|100 Hz| IB[(IMU buffer)]
+  GNSS -->|GnssSample, GnssHeadingSample| AB[(aid buffers)]
+  BARO -->|BaroSample| AB
+  MAG -->|MagSample| AB
+  IB -->|oldest sample| STEP
+  subgraph STEP [step at the fusion horizon]
+    P[predictState, predictCovariance] --> C[controlGnss, controlGnssHeading, controlBaro, controlMag]
+  end
+  AB -->|samples up to the horizon| C
+  STEP -->|state, P| OUT[updateOutput: re-propagate buffered IMU]
+  IB --> OUT
+  OUT --> EST[Estimate at the newest IMU time]
+```
+
+```text
+time ─────────────────────────────────────────────────────────────►
+                     fusion horizon                            now
+                          │◄────────── max_delay (0.2 s) ─────────►│
+IMU buffer                ● ● ● ● ● ● ● ● ● ● ● ● ● ● ● ● ● ● ● ●
+GNSS (epoch = stamp - delay)  ▲ fused when the horizon reaches it
+state_, covariance_ ──────┘
+output_ = state_ propagated through the IMU buffer ─────────────────►┘
+```
+
+Every filter period, the oldest buffered IMU sample is popped and the filter steps to its time: one
+prediction, then every aiding sample with an epoch at or before that time. Within a step, sources
+are fused in a fixed order: GNSS, dual-antenna heading, barometer, magnetometer, position hold.
+
+## Mapping to PX4 EKF2
+
+Concept | PX4 EKF2 | Here
+--------|----------|-----
+Formulation | Error-state EKF, left attitude error (v1.15) | Same
+Error states | 24: attitude, velocity, position, gyro bias, accel bias, Earth field, mag offset, wind (2), terrain | 21: the same without wind and terrain
+Position | Latitude, longitude, altitude (v1.16) | Same
+Gravity | Latitude-dependent normal gravity (v1.18) | Same, plus a free-air gradient
+Earth rate, transport rate, Coriolis | Modelled | Modelled, including the transport rate in the attitude prediction
+Precision | `float` (microcontrollers) | `double`
+Covariance prediction | SymForce-generated sparse code | Dense `F P Fᵀ + Q` with analytic `F`
+Measurement update | Sequential scalar, Joseph form, gated at the prior, order-invariant (2026) | Same
+Jacobians | SymForce, from a symbolic derivation | Hand-derived, checked against finite differences in tests
+Delayed fusion horizon | IMU and aid ring buffers, `EKF2_DELAY_MAX` | Same (`TimeBuffer`, `Config::max_delay`)
+Output predictor | Complementary filter at IMU rate | Exact re-propagation of the buffered IMU samples
+IMU down-sampling | Coning-corrected accumulation to `EKF2_PREDICT_US` | Rotation-composing accumulation; coning correction left to the driver
+Height | Reference source (`EKF2_HGT_REF`) plus offset estimators for the others | Same, for barometer and GNSS
+Magnetometer | 3-axis fusion, heading-only mode, declination fusion, field from WMM tables | Same, with declination from `Config`
+Dual-antenna heading | `EKF2_GPS_CTRL` yaw bit, `EKF2_GPS_YAW_OFF` | Any baseline vector in body, from `Config`
+Innovation sign | `innov = h(x) - z` | `y = z - h(x)` (textbook). `δx = K y` either way, with the matching sign of K
+Quaternion | Hamilton | JPL, from `grape::linalg` (`rotationMatrix(q) = C_nb`)
+
+## What is left out, and how to add it
+
+The goal was the subset of EKF2 that the target sensors can use. In rough order of usefulness:
+
+Feature | Why it is omitted | To add it
+--------|-------------------|----------
+Zero-velocity updates when landed | Needs a landed detector, which is vehicle specific | Fuse `v = 0` with a small variance when the caller says the vehicle is still: one more model like `positionHold()`
+Wind (2 states) | Not observable without airspeed or a drag model | Add a `WIND` block, a random-walk Q, and an airspeed or drag observation model
+Terrain height (1 state) | Needs a range finder or optical flow | Add a `TERRAIN` block and a range-finder model `h = (altitude - terrain) / cos(tilt)`
+Optical flow, range finder, external vision | No such sensors here | One observation model and one `control...()` function each
+Magnetic field model | Declination comes from `Config` | Look up declination, inclination and strength from the WMM at the first GNSS fix
+GNSS heading fused into velocity heading resets | Simpler logic here | See PX4 `gps_yaw_fusion.cpp`
+Multiple instances, IMU selection | One IMU | Run several `Estimator` objects and select on their test ratios
+Bad-accelerometer and clipping detection | Hardware specific | Inflate `accel_noise` for samples flagged by the driver
+
+Adding a state means: a new `StateBlock` and a larger `state::SIZE`, its line in `inject()` and
+`difference()`, its blocks of `F` and `Q`, and its initial variance. The finite-difference tests
+then check the new Jacobian blocks automatically.
+
+## Numerical choices
+
+- **Double precision throughout.** A Raspberry Pi 5 does double precision at full speed, and it
+  removes a class of problems: in `float`, a geodetic latitude resolves only ~0.4 m.
+- **Explicit symmetrisation** after every prediction and update, and the **Joseph form**: `P` stays
+  symmetric and positive definite without ad hoc fixes.
+- **Commit on success.** An update works on a copy of `P` and commits only if every component
+  succeeded and the result is finite.
+- **Clamped biases.** Bias estimates are clamped to `Config::imu` limits after every update, as in
+  PX4.
+
+## Running on a Raspberry Pi 5
+
+The estimator is a library. A typical application on the Pi has:
+
+- **One driver per sensor**, each converting raw readings to the sample structures. For example: an
+  SPI IMU read on its data-ready interrupt (rates to `ImuSample::fromRates()`, rotated into the
+  vehicle body frame); a dual-antenna receiver pair (such as two u-blox F9P in moving-base
+  configuration, where `UBX-NAV-PVT` gives `GnssSample` and `UBX-NAV-RELPOSNED` gives the baseline
+  heading and its accuracy for `GnssHeadingSample`); an I²C barometer (pressure to altitude with
+  `pressureAltitude()`); and a calibrated magnetometer.
+- **One estimator thread** that owns the `Estimator` and takes samples from the drivers through a
+  queue, in the order they arrive. Real-time priority (`SCHED_FIFO`) for this thread and the IMU
+  driver avoids scheduling jitter.
+- **Time stamps from `CLOCK_MONOTONIC`** taken as close to the measurement as possible: in the
+  interrupt handler for the IMU, at the GNSS time pulse if available. Set each `delay` in `Config`
+  to the remaining latency.
+
+Calibrate before flight: magnetometer soft iron and scale (the filter estimates only the hard-iron
+offset), accelerometer scale and misalignment, and the sensor-to-body rotations. Measure the lever
+arm and the antenna baseline in the body frame.
+
+Cost: the example simulates and estimates a 120 s flight (12,000 filter steps, 48,000 IMU samples)
+in 0.1 s on an AMD Ryzen AI Max+ 395, under 9 µs per filter step including the simulator. A
+Cortex-A76 is a few times slower: expect well under 1% of one core at 100 Hz. Memory is fixed at construction: about 25 kB, mostly sample buffers.
+
+## Relation to the `feat/ahrs` branch
+
+That branch plans a 9-state multiplicative EKF for attitude only. This module covers the same
+ground (attitude from gyro, accelerometer and magnetometer) within a full navigation filter. Without
+GNSS it runs as an AHRS with altitude: the position hold keeps the horizontal channel bounded while
+the accelerometer and magnetometer correct attitude.
+
+## Limitations
+
+- Not for polar regions (|latitude| > 89°): the geodetic position update divides by cos(latitude).
+- With a barometer height reference, absolute altitude carries the error of the first GNSS fix
+  ([primer](./ekf_primer.md), section 8.5).
+- Heading is unobservable with no heading sensor and no horizontal acceleration. The covariance
+  reports it; the estimate drifts with the gyro bias.
+- The simulator's sensors have white noise only. Real GNSS errors are correlated over minutes, so
+  real errors will be larger than the simulated ones, and the GNSS noise floors in `Config`
+  (`min_position_std`, `min_velocity_std`) matter more.
+
+## References
+
+
+- PX4-Autopilot, `src/modules/ekf2/EKF/`.
+- J. Solà, "Quaternion kinematics for the error-state Kalman filter", arXiv:1711.02508, 2017.
+- P. D. Groves, "Principles of GNSS, Inertial, and Multisensor Integrated Navigation Systems",
+  2nd ed., Artech House, 2013.
