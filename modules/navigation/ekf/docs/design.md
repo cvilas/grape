@@ -165,7 +165,8 @@ then check the new Jacobian blocks automatically.
 - **Finite inputs only.** `push()` drops a sample with any value that is not finite. A NaN reaching
   a reset, which no gate guards, would spread through the whole state.
 - **Resets carry `P` with them.** Correcting the attitude, or turning the heading, changes what the
-  attitude error is measured from. `P` is transformed to match (primer, section 3.3).
+  attitude error is measured from. `P` is transformed to match (primer, section 3.3). A state reset
+  to a sensor keeps the uncertainty of what links them, such as a lever arm (primer, section 8.4).
 - **Clamped biases.** Bias estimates are clamped to `Config::imu` limits after every update, as in
   PX4.
 
