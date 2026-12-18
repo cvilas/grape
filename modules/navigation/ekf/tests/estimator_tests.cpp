@@ -1,0 +1,280 @@
+//=================================================================================================
+// Copyright (C) 2026 GRAPE Contributors
+//=================================================================================================
+
+#include <chrono>
+#include <cmath>
+#include <functional>
+#include <numbers>
+#include <optional>
+
+#include "catch2/catch_approx.hpp"
+#include "catch2/catch_test_macros.hpp"
+#include "grape/ekf/estimator.h"
+#include "grape/ekf/geodesy.h"
+#include "grape/ekf/simulation.h"
+#include "test_helpers.h"
+
+namespace {
+
+namespace ekf = grape::ekf;
+namespace linalg = grape::linalg;
+using ekf::Vec3;
+
+// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
+
+constexpr auto DEG = std::numbers::pi / 180.;
+
+//-------------------------------------------------------------------------------------------------
+/// Estimate errors against truth, and their 1σ
+struct Errors {
+  double time{ 0. };  //!< Since the start (s)
+  Vec3 attitude;      //!< Rotation vector C_true C_estᵀ, NED (rad)
+  Vec3 velocity;      //!< (m/s)
+  Vec3 position;      //!< NED (m)
+  Vec3 attitude_std;
+  Vec3 velocity_std;
+  Vec3 position_std;
+};
+
+//-------------------------------------------------------------------------------------------------
+auto errors(const ekf::Estimate& est, const ekf::Truth& truth) -> Errors {
+  const auto delta = truth.attitude * linalg::transpose(est.attitude.matrix());
+  return {
+    .time = ekf::Seconds{ est.time - ekf::Simulator::startTime() }.count(),
+    .attitude = ekf::logQuaternion(ekf::Quat::fromMatrix(delta)),
+    .velocity = truth.velocity - est.velocity.coordinates(),
+    .position = ekf::displacementNed(est.position, truth.position),
+    .attitude_std = est.attitude_std.coordinates(),
+    .velocity_std = est.velocity_std.coordinates(),
+    .position_std = est.position_std.coordinates(),
+  };
+}
+
+//-------------------------------------------------------------------------------------------------
+/// Estimator configuration matching the simulated sensors
+auto matchingConfig(const ekf::SimulationConfig& sim) -> ekf::Config {
+  auto config = ekf::Config{};
+  config.gnss.delay = sim.gnss_delay;
+  config.gnss.antenna =
+      linalg::Displacement<ekf::Body, ekf::Body, ekf::PrimaryAntenna>{ sim.antenna };
+  config.gnss_heading.enabled = true;
+  config.gnss_heading.delay = sim.gnss_delay;
+  config.gnss_heading.baseline =
+      linalg::Displacement<ekf::Body, ekf::PrimaryAntenna, ekf::SecondaryAntenna>{ sim.baseline };
+  config.mag.declination = std::atan2(sim.earth_field(1), sim.earth_field(0));
+  return config;
+}
+
+//-------------------------------------------------------------------------------------------------
+/// Which simulated sources reach the estimator
+struct Sources {
+  bool gnss_heading{ true };
+  bool mag{ true };
+  double gnss_outage_start{ -1. };  //!< (s)
+  double gnss_outage_end{ -1. };    //!< (s)
+};
+
+//-------------------------------------------------------------------------------------------------
+/// Runs a simulated flight, calling `observe` once a second with the estimate errors
+auto fly(const ekf::SimulationConfig& sim_config, const ekf::Config& config, double duration,
+         const Sources& sources, const std::function<void(const Errors&)>& observe)
+    -> ekf::Estimator {
+  auto sim = ekf::Simulator{ sim_config };
+  auto estimator = ekf::Estimator::create(config);
+  REQUIRE(estimator.has_value());
+  auto next_observation = 1.;
+  while (ekf::Seconds{ sim.time() - ekf::Simulator::startTime() }.count() < duration) {
+    const auto samples = sim.next();
+    const auto now = ekf::Seconds{ samples.imu.time - ekf::Simulator::startTime() }.count();
+    const auto in_outage = (now >= sources.gnss_outage_start) && (now < sources.gnss_outage_end);
+    if (samples.gnss && !in_outage) {
+      estimator->push(*samples.gnss);
+    }
+    if (samples.gnss_heading && sources.gnss_heading && !in_outage) {
+      estimator->push(*samples.gnss_heading);
+    }
+    if (samples.baro) {
+      estimator->push(*samples.baro);
+    }
+    if (samples.mag && sources.mag) {
+      estimator->push(*samples.mag);
+    }
+    static_cast<void>(estimator->push(samples.imu));
+    if (const auto est = estimator->estimate(); est && (now >= next_observation)) {
+      next_observation += 1.;
+      observe(errors(*est, sim.truth(est->time)));
+    }
+  }
+  return std::move(*estimator);
+}
+
+//-------------------------------------------------------------------------------------------------
+/// Counts how often each error is within 3σ: a consistent filter is nearly always
+struct Consistency {
+  int samples{ 0 };
+  int within{ 0 };
+  void add(double error, double std_dev) {
+    ++samples;
+    within += (std::fabs(error) <= 3. * std_dev) ? 1 : 0;
+  }
+  [[nodiscard]] auto fraction() const -> double {
+    return static_cast<double>(within) / static_cast<double>(samples);
+  }
+};
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Invalid configurations are refused", "[ekf][estimator]") {
+  auto config = ekf::Config{};
+  REQUIRE(ekf::Estimator::create(config).has_value());
+
+  config.process_noise.gyro_noise = -1.;
+  CHECK_FALSE(ekf::Estimator::create(config).has_value());
+
+  config = ekf::Config{};
+  config.baro.enabled = false;  // the default height reference
+  CHECK_FALSE(ekf::Estimator::create(config).has_value());
+
+  config = ekf::Config{};
+  config.gnss.delay = ekf::Seconds{ 0.5 };  // beyond max_delay
+  CHECK_FALSE(ekf::Estimator::create(config).has_value());
+
+  config = ekf::Config{};
+  config.gnss_heading.enabled = true;  // with a zero baseline
+  CHECK_FALSE(ekf::Estimator::create(config).has_value());
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("The estimator aligns while still, then navigates", "[ekf][estimator]") {
+  const auto sim = ekf::SimulationConfig{};
+  auto first = -1.;
+  const auto est = fly(sim, matchingConfig(sim), 4., {}, [&first](const Errors& err) {
+    if (first < 0.) {
+      first = err.time;
+      // Levelled from the accelerometer, heading from the magnetometer
+      CHECK(std::hypot(err.attitude(0), err.attitude(1)) < 1. * DEG);
+      CHECK(std::fabs(err.attitude(2)) < 5. * DEG);
+    }
+  });
+  // Alignment needs max_delay plus the alignment time of still data
+  CHECK(first > 1.);
+  CHECK(first < 2.);
+  CHECK(est.status().phase == ekf::Phase::Running);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("With all sensors, errors are small and consistent with the covariance",
+          "[ekf][estimator]") {
+  // With the barometer as height reference, altitude follows the barometer from a datum set by
+  // the first GNSS fix. Absolute altitude carries that fix's error, a constant; the covariance
+  // describes the error relative to the datum.
+  const auto sim = ekf::SimulationConfig{};
+  auto consistency = Consistency{};
+  auto datum_error = std::optional<double>{};
+  const auto est = fly(sim, matchingConfig(sim), 90., {}, [&](const Errors& err) {
+    if (err.time < 20.) {
+      return;
+    }
+    if (!datum_error) {
+      datum_error = err.position(2);
+      CHECK(std::fabs(err.position(2)) < 3. * sim.gnss_height_std);
+    }
+    const auto vertical = err.position(2) - datum_error.value_or(0.);
+    for (auto i = 0UZ; i < 3UZ; ++i) {
+      consistency.add(err.attitude(i), err.attitude_std(i));
+      consistency.add(err.velocity(i), err.velocity_std(i));
+    }
+    consistency.add(err.position(0), err.position_std(0));
+    consistency.add(err.position(1), err.position_std(1));
+    consistency.add(vertical, err.position_std(2));
+    CHECK(std::hypot(err.attitude(0), err.attitude(1)) < 1. * DEG);
+    CHECK(std::fabs(err.attitude(2)) < 1. * DEG);
+    CHECK(linalg::norm(err.velocity) < 0.3);
+    CHECK(std::hypot(err.position(0), err.position(1)) < 1.);
+    CHECK(std::fabs(vertical) < 1.);
+  });
+  CHECK(consistency.fraction() > 0.95);
+  const auto& status = est.status();
+  CHECK(status.numerical_failures == 0);
+  CHECK(status.gnss_position.rejected == 0);
+  CHECK(status.gnss_heading.fusing);
+  // Biases are learnt, to within the filter's own 3σ. The vertical hard-iron offset is the least
+  // observable: in level flight it is nearly indistinguishable from the vertical Earth field.
+  const auto& state = est.state();
+  const auto& cov = est.covariance();
+  const auto check_bias = [&cov](ekf::StateBlock block, const Vec3& estimate, const Vec3& truth) {
+    for (auto i = 0UZ; i < 3UZ; ++i) {
+      const auto idx = block.index + i;
+      INFO("state " << idx);
+      CHECK(std::fabs(estimate(i) - truth(i)) < 3. * std::sqrt(cov(idx, idx)));
+    }
+  };
+  check_bias(ekf::state::GYRO_BIAS, state.gyro_bias, sim.gyro_bias);
+  check_bias(ekf::state::ACCEL_BIAS, state.accel_bias, sim.accel_bias);
+  check_bias(ekf::state::MAG_BIAS, state.mag_bias, sim.mag_bias);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Magnetometer and declination give true heading without dual-antenna GNSS",
+          "[ekf][estimator]") {
+  const auto sim = ekf::SimulationConfig{};
+  fly(sim, matchingConfig(sim), 60., { .gnss_heading = false }, [](const Errors& err) {
+    if (err.time > 20.) {
+      CHECK(std::fabs(err.attitude(2)) < 2. * DEG);
+    }
+  });
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Heading is learnt from GNSS velocity once the vehicle accelerates", "[ekf][estimator]") {
+  // No heading sensor at all. Heading starts unknown (zero, 17° off) and becomes observable when
+  // the vehicle accelerates: the accelerometer's horizontal specific force, rotated by a wrong
+  // heading, predicts a velocity change in the wrong direction.
+  const auto sim = ekf::SimulationConfig{};
+  auto config = matchingConfig(sim);
+  config.mag.fusion = ekf::MagFusion::Disabled;
+  // How well depends on how hard the vehicle manoeuvres: check against the filter's own 3σ
+  fly(sim, config, 60., { .gnss_heading = false, .mag = false }, [](const Errors& err) {
+    if (err.time > 30.) {
+      CHECK(std::fabs(err.attitude(2)) < 3. * err.attitude_std(2));
+      CHECK(std::fabs(err.attitude(2)) < 5. * DEG);
+    }
+  });
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Dead reckoning bridges a GNSS outage", "[ekf][estimator]") {
+  const auto sim = ekf::SimulationConfig{};
+  auto worst = 0.;
+  fly(sim, matchingConfig(sim), 70., { .gnss_outage_start = 40., .gnss_outage_end = 50. },
+      [&worst](const Errors& err) {
+        const auto horizontal = std::hypot(err.position(0), err.position(1));
+        if ((err.time >= 40.) && (err.time <= 50.)) {
+          worst = std::max(worst, horizontal);
+          // The filter knows it is drifting
+          CHECK(horizontal < 3. * std::hypot(err.position_std(0), err.position_std(1)));
+        }
+        if (err.time > 55.) {
+          CHECK(horizontal < 1.);
+        }
+      });
+  CHECK(worst > 0.);
+  CHECK(worst < 10.);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("GNSS can be the height reference, with the barometer offset estimated",
+          "[ekf][estimator]") {
+  const auto sim = ekf::SimulationConfig{};
+  auto config = matchingConfig(sim);
+  config.height_reference = ekf::HeightReference::Gnss;
+  fly(sim, config, 60., {}, [](const Errors& err) {
+    if (err.time > 10.) {
+      CHECK(std::fabs(err.position(2)) < 1.);
+    }
+  });
+}
+
+// NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
+
+}  // namespace

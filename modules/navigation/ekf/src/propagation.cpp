@@ -1,0 +1,159 @@
+//=================================================================================================
+// Copyright (C) 2026 GRAPE Contributors
+//=================================================================================================
+
+#include "grape/ekf/propagation.h"
+
+#include "grape/ekf/geodesy.h"
+
+namespace grape::ekf {
+
+namespace {
+
+//-------------------------------------------------------------------------------------------------
+/// Earth-related rates and gravity at the nominal state, resolved in NED
+struct EarthTerms {
+  Vec3 earth_rate;      //!< ω_ie
+  Vec3 transport_rate;  //!< ω_en
+  Vec3 coriolis_rate;   //!< 2 ω_ie + ω_en: rotation rate in the Coriolis and transport terms
+  Vec3 gravity;         //!< g_n = [0, 0, γ]
+};
+
+//-------------------------------------------------------------------------------------------------
+auto earthTerms(const NominalState& state) -> EarthTerms {
+  const auto earth_rate = earthRate(state.position.latitude);
+  const auto transport_rate = transportRate(state.position, state.velocity);
+  return {
+    .earth_rate = earth_rate,
+    .transport_rate = transport_rate,
+    .coriolis_rate = earth_rate + earth_rate + transport_rate,
+    .gravity = Vec3{ 0., 0., normalGravity(state.position.latitude, state.position.altitude) },
+  };
+}
+
+//-------------------------------------------------------------------------------------------------
+/// Bias-corrected velocity increment, resolved in NED: C_nb Δv, where Δv is resolved in the body
+/// frame at the start of the interval. NED itself turns by ω_in dt meanwhile, so to second order
+/// the increment is resolved in the NED frame at mid-interval: Exp(-ω_in dt / 2) C_nb Δv.
+auto specificForceIncrementNed(const NominalState& state, const ImuSample& imu,
+                               const EarthTerms& earth) -> Vec3 {
+  static constexpr auto HALF = 0.5;
+  const auto dt = imu.delta_time.count();
+  const auto delta_velocity = imu.delta_velocity.coordinates() - (state.accel_bias * dt);
+  const auto nav_rotation = expMatrix((earth.earth_rate + earth.transport_rate) * (-HALF * dt));
+  return nav_rotation * (rotation(state) * delta_velocity);
+}
+
+//-------------------------------------------------------------------------------------------------
+/// Writes a 3x3 block into a 21x21 matrix at the given state blocks
+template <StateBlock Row, StateBlock Col>
+void setBlock(Covariance& mat, const Mat3& sub) {
+  linalg::setSubmatrix<Row.index, Col.index>(mat, sub);
+}
+
+}  // namespace
+
+//-------------------------------------------------------------------------------------------------
+auto predictState(const NominalState& state, const ImuSample& imu) -> NominalState {
+  const auto dt = imu.delta_time.count();
+  const auto earth = earthTerms(state);
+  const auto c_nb = rotation(state);
+
+  // Attitude: the body rotates relative to inertial space by the corrected delta angle, while the
+  // NED frame itself rotates by (ω_ie + ω_en) dt. Removing the latter from the body increment
+  // keeps C_nb relative to the moving NED frame: C(k+1) = Exp(-ω_in dt) C(k) Exp(Δθ).
+  const auto nav_rate = earth.earth_rate + earth.transport_rate;
+  const auto delta_angle = imu.delta_angle.coordinates() - (state.gyro_bias * dt) -
+                           (linalg::transpose(c_nb) * nav_rate * dt);
+  const auto attitude = linalg::normalized(state.attitude * expQuaternion(delta_angle));
+
+  // Velocity: specific force increment rotated to NED, plus gravity, minus the Coriolis and
+  // transport-rate terms
+  const auto coriolis = linalg::cross(earth.coriolis_rate, state.velocity);
+  const auto velocity = state.velocity + specificForceIncrementNed(state, imu, earth) +
+                        ((earth.gravity - coriolis) * dt);
+
+  // Position: trapezoidal integration of velocity, applied through the geodetic retraction
+  const auto position = displace(state.position, (state.velocity + velocity) * (0.5 * dt));
+
+  auto next = state;
+  next.attitude = attitude;
+  next.velocity = velocity;
+  next.position = position;
+  return next;
+}
+
+//-------------------------------------------------------------------------------------------------
+auto transitionMatrix(const NominalState& state, const ImuSample& imu) -> Covariance {
+  using namespace state;
+  const auto dt = imu.delta_time.count();
+  const auto earth = earthTerms(state);
+  const auto c_nb = rotation(state);
+  const auto eye = linalg::identity<3>();
+  const auto delta_velocity_ned = specificForceIncrementNed(state, imu, earth);
+
+  const auto nav_rate = earth.earth_rate + earth.transport_rate;
+  const auto delta_angle = imu.delta_angle.coordinates() - (state.gyro_bias * dt) -
+                           (linalg::transpose(c_nb) * nav_rate * dt);
+  // The bias acts throughout the interval: to second order, through the mid-interval attitude
+  const auto c_nb_mid = c_nb * expMatrix(delta_angle * 0.5);
+
+  auto f_mat = linalg::identity<SIZE>();
+  // δθ' = (I - [ω_in]x dt) δθ - C_nb(mid) δb_g dt
+  setBlock<ATTITUDE, ATTITUDE>(f_mat, eye - (skew(nav_rate) * dt));
+  setBlock<ATTITUDE, GYRO_BIAS>(f_mat, c_nb_mid * -dt);
+  // δv' = δv - [C_nb Δv]x δθ - [2ω_ie + ω_en]x δv dt - C_nb δb_a dt
+  const auto f_v_theta = -skew(delta_velocity_ned);
+  const auto f_v_v = eye - (skew(earth.coriolis_rate) * dt);
+  const auto f_v_ba = c_nb * -dt;
+  setBlock<VELOCITY, ATTITUDE>(f_mat, f_v_theta);
+  setBlock<VELOCITY, VELOCITY>(f_mat, f_v_v);
+  setBlock<VELOCITY, ACCEL_BIAS>(f_mat, f_v_ba);
+  // δp' = δp + (δv + δv') dt / 2, from the trapezoidal position update
+  const auto half_dt = 0.5 * dt;
+  setBlock<POSITION, ATTITUDE>(f_mat, f_v_theta * half_dt);
+  setBlock<POSITION, VELOCITY>(f_mat, (eye + f_v_v) * half_dt);
+  setBlock<POSITION, ACCEL_BIAS>(f_mat, f_v_ba * half_dt);
+  // Biases and magnetic field: random walks, identity blocks
+  return f_mat;
+}
+
+//-------------------------------------------------------------------------------------------------
+auto processNoise(const ProcessNoise& noise, Seconds dt) -> Covariance {
+  using namespace state;
+  const auto seconds = dt.count();
+  auto q_mat = Covariance{};
+  const auto set_diagonal = [&q_mat, seconds](StateBlock block, double density) {
+    for (auto i = block.index; i < block.index + block.size; ++i) {
+      q_mat(i, i) = density * density * seconds;
+    }
+  };
+  // IMU noise enters attitude and velocity through C_nb. Gyro and accelerometer noise are
+  // isotropic, so C_nb (σ² dt I) C_nbᵀ = σ² dt I: no rotation needed.
+  set_diagonal(ATTITUDE, noise.gyro_noise);
+  set_diagonal(VELOCITY, noise.accel_noise);
+  set_diagonal(GYRO_BIAS, noise.gyro_bias_drift);
+  set_diagonal(ACCEL_BIAS, noise.accel_bias_drift);
+  set_diagonal(MAG_FIELD, noise.mag_field_drift);
+  set_diagonal(MAG_BIAS, noise.mag_bias_drift);
+  return q_mat;
+}
+
+//-------------------------------------------------------------------------------------------------
+auto predictCovariance(const Covariance& covariance, const NominalState& state,
+                       const ImuSample& imu, const ProcessNoise& noise) -> Covariance {
+  const auto f_mat = transitionMatrix(state, imu);
+  auto predicted =
+      (f_mat * covariance * linalg::transpose(f_mat)) + processNoise(noise, imu.delta_time);
+  // Round-off makes the product slightly asymmetric; restore exact symmetry
+  for (auto row = 0UZ; row < state::SIZE; ++row) {
+    for (auto col = row + 1UZ; col < state::SIZE; ++col) {
+      const auto mean = 0.5 * (predicted(row, col) + predicted(col, row));
+      predicted(row, col) = mean;
+      predicted(col, row) = mean;
+    }
+  }
+  return predicted;
+}
+
+}  // namespace grape::ekf
