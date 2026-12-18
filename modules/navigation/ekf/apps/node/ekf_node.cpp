@@ -70,8 +70,8 @@ struct Readers {
 };
 
 //-------------------------------------------------------------------------------------------------
-/// Connects to the ring for frame type T. A ring of another format is a build mismatch, not a race,
-/// and ends the node.
+/// Connects to the ring for frame type T, past the frames already in it. A ring of another format
+/// is a build mismatch, not a race, and ends the node.
 /// @return The reader, or std::nullopt if the ring is not there, not ready (its writer is starting)
 /// or retired
 template <rings::Frame T>
@@ -84,6 +84,9 @@ auto tryConnect() -> std::optional<Reader> {
   if (!checked) {
     grape::panic(std::string{ checked.error().message() });
   }
+  // A ring outlives its writer: what it holds may be from a driver that has since exited. The
+  // estimator wants live samples, so start after the newest.
+  static_cast<void>(rings::read<T>(*checked, Reader::Policy::Latest));
   return std::move(checked).value();
 }
 
@@ -387,18 +390,17 @@ auto main(int argc, const char* argv[]) -> int {
     std::println("Running. Press ctrl-c to exit.");
 
     static constexpr auto PRINT_PERIOD = std::chrono::seconds{ 1 };
-    auto last_printed = std::optional<ekf::Timestamp>{};
     while (!s_exit.test()) {
       std::this_thread::sleep_for(PRINT_PERIOD);
       if (const auto idle = node.supervise(); !idle.empty()) {
         std::println("No driver writing to{}", idle);
       }
-      // Latest re-reads the newest frame: a new estimate is one with a new time
-      const auto estimate =
-          rings::read<ekf::Estimate>(*monitor, grape::spmcq::Reader::Policy::Latest);
-      if (estimate && (estimate->time != last_printed)) {
+      // The newest of the estimates written since the last look, if any
+      auto estimate = std::optional<ekf::Estimate>{};
+      static_cast<void>(drain<ekf::Estimate>(
+          *monitor, [&estimate](const ekf::Estimate& est) { estimate = est; }));
+      if (estimate) {
         printEstimate(*estimate, node);
-        last_printed = estimate->time;
       } else {
         std::println("No new estimate: aligning (keep still), or no IMU data | lost {} IMU gaps {}",
                      node.lost(), node.imuGaps());
