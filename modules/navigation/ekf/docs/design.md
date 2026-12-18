@@ -34,6 +34,7 @@ File | Responsibility | Depends on
 [`config.h`](../include/grape/ekf/config.h) | Configuration, defaults, validation, reading from a script | script
 [`estimator.h`](../include/grape/ekf/estimator.h) | Timing, alignment, sensor logic, resets: the public entry point | all above
 [`simulation.h`](../include/grape/ekf/simulation.h) | Simulated flight and sensors, for tests and learning | geodesy
+[`rings.h`](../include/grape/ekf/rings.h) | Shared-memory rings between drivers, estimator and consumers | realtime
 
 The lower layers are pure functions of their arguments. `Estimator` is the only stateful class with
 logic, and the only one most users need.
@@ -175,7 +176,7 @@ The estimator is a library. A typical application on the Pi has:
   heading and its accuracy for `GnssHeadingSample`); an I²C barometer (pressure to altitude with
   `pressureAltitude()`); and a calibrated magnetometer.
 - **One estimator thread** that owns the `Estimator` and takes samples from the drivers through a
-  queue, in the order they arrive (see [Connecting drivers](#connecting-drivers-implementation-hints)).
+  queue, in the order they arrive (see [Connecting drivers](#connecting-drivers)).
   Real-time priority (`SCHED_FIFO`) for this thread and the IMU driver avoids scheduling jitter.
 - **Time stamps from `CLOCK_MONOTONIC`** taken as close to the measurement as possible: in the
   interrupt handler for the IMU, at the GNSS time pulse if available. Set each `delay` in `Config`
@@ -190,50 +191,56 @@ in 0.1 s on an AMD Ryzen AI Max+ 395, under 9 µs per filter step including the 
 Cortex-A76 is a few times slower: expect well under 1% of one core at 100 Hz. Memory is fixed at
 construction: about 25 kB, mostly sample buffers.
 
-## Connecting drivers: implementation hints
+## Connecting drivers
 
 The estimator stops at `push()` on purpose: it is single-threaded, and knows nothing of threads,
-processes or devices. The glue between drivers and estimator belongs in an application (for example
-an `ekf_node` under this module's `apps/`), built from GRAPE's existing
-[realtime](../../../common/realtime/README.md) queues rather than new ones.
+processes or devices. The glue lives in [`rings.h`](../include/grape/ekf/rings.h) and the
+[`ekf_node`](../apps/node/ekf_node.cpp) app, built on GRAPE's
+[realtime](../../../common/realtime/README.md) building blocks.
 
-**Inside the estimator, keep `TimeBuffer`.** The estimator's buffers need operations the queues do
+```mermaid
+flowchart LR
+  imu[IMU driver] -- ekf_imu --> node
+  gnss[GNSS driver] -- ekf_gnss, ekf_gnss_heading --> node
+  baro[Barometer driver] -- ekf_baro --> node
+  mag[Magnetometer driver] -- ekf_mag --> node
+  node[ekf_node] -- ekf_estimate --> users[Controllers, telemetry, loggers]
+```
+
+**One `grape::spmcq` ring per frame type.** Each driver process creates and owns the ring for its
+sample type (`rings::createWriter<ImuSample>()`) and writes samples into it; it never blocks, and a
+slow reader never stalls it. Any number of processes read a ring, each at its own pace. `rings.h`
+fixes each ring's name and capacity (over a second of data), and tags it with the frame format,
+so that a reader built against different structures is refused. Frames are the structures' bytes,
+so frame types must be trivially copyable: the `rings::Frame` concept enforces it. Time stamps are
+comparable across processes: `steady_clock` is `CLOCK_MONOTONIC`, which is system-wide on Linux.
+
+**The node** waits for the rings of the sensors its configuration enables, then polls them every
+millisecond from a [`realtime::Thread`](../../../common/realtime/include/grape/realtime/thread.h),
+with real-time priority and locked memory when permitted. Each cycle it drains the aiding rings
+first, then the IMU ring, so that aiding samples are buffered before the IMU sample that moves the
+fusion horizon past them; then it writes the estimate, if it advanced, to `ekf_estimate`. Its main
+thread reads that ring like any other consumer, and prints a status line every second.
+
+**IMU data must not be skipped**: the filter integrates every increment. The node reads with
+`Policy::Next` and checks that each IMU sample starts where the previous one ended. A gap of over
+0.1 s (a lapped reader, or a stalled driver) restarts the estimator: the motion over the gap is lost,
+and a filter that has lost track must say so rather than report a confident wrong answer. The cost
+is that the restarted filter must align again, which needs the vehicle still. Lost frames on other
+rings are harmless.
+
+**Limitations.** A driver that restarts creates a new ring, which a running node does not see:
+restart the node after it. Recording the rings to a file, and replaying them into an `Estimator`
+offline, would give repeatable runs on real data for tuning; it is not written yet.
+
+**Drivers as threads in one process** need no rings: a `grape::realtime::MPSCQueue` of
+`std::variant<ImuSample, GnssSample, ...>`, popped by the estimator thread and `std::visit`ed into
+`Estimator::push()`, is enough.
+
+**Inside the estimator, `TimeBuffer` stays.** The estimator's buffers need operations the queues do
 not offer: remove every sample at or before the fusion horizon (`popUpTo()`), and read the buffered
-IMU samples in place to propagate the output (`at()`). They are used from one thread, so they need
-no synchronisation.
-
-**Drivers as threads in one process: `grape::realtime::MPSCQueue`.** Each driver thread
-`tryPush()`es its samples into one queue of
-`std::variant<ImuSample, GnssSample, GnssHeadingSample, BaroSample, MagSample>`; the estimator thread
-`tryPop()`s and `std::visit`s each into `Estimator::push()`. Arrival order is enough: aiding
-samples are re-ordered by time inside the estimator, and IMU samples, which must be in order, come
-from a single producer. Size the queue for the longest stall of the estimator thread, and count
-failed pushes.
-
-**Drivers as processes: one `grape::spmcq` ring per device.** This decouples devices best. Each
-device process owns a `spmcq::Writer` and writes its sample structures as frames; the estimator, a
-logger and a live plot each connect their own `spmcq::Reader`, and a slow reader never stalls a
-driver. Things to get right:
-
-- **Never skip IMU samples.** Read the IMU ring with `Reader::Policy::Next`, not `Latest`: the
-  filter integrates every increment. Treat `Status::Dropped` on the IMU as a gap in the data (count
-  it; after a long gap, re-create the estimator to re-align). Dropped GNSS, barometer or
-  magnetometer frames are harmless.
-- **Frames are bytes.** The sample structures are copied as raw bytes, so they must stay trivially
-  copyable: guard them with `static_assert(std::is_trivially_copyable_v<ImuSample>)` and so on.
-  Put a format version in the ring's metadata, so that a reader built against different structures
-  refuses to connect.
-- **Time stamps are comparable across processes.** `steady_clock` is `CLOCK_MONOTONIC`, which is
-  system-wide on Linux, so stamps taken in different driver processes share one time base.
-- **Poll in a fixed order.** In each cycle, drain the aiding readers first, then the IMU reader, so
-  that aiding samples are buffered before the IMU sample that advances the fusion horizon past them
-  (as [`example.cpp`](../examples/example.cpp) does).
-- **Publish the output the same way.** The estimator node can write each `Estimate` into its own
-  ring, for controllers, telemetry and visualisation to read.
-
-**Record and replay.** Recording the device rings to a file, and replaying them into an
-`Estimator` offline, gives repeatable runs on real data: the way to tune the filter
-([tuning.md](./tuning.md)) without flying for every change.
+IMU samples in place to propagate the output (`at()`). One thread uses them, so they need no
+synchronisation.
 
 ## Relation to the `feat/ahrs` branch
 

@@ -4,7 +4,7 @@
 
 declare_module(
   NAME ekf
-  DEPENDS_ON_MODULES "base;conio;linalg;script;utils"
+  DEPENDS_ON_MODULES "base;conio;linalg;realtime;script;utils"
   DEPENDS_ON_EXTERNAL_PROJECTS "")
 
 set(HEADERS
@@ -16,6 +16,7 @@ set(HEADERS
     include/grape/ekf/kalman_update.h
     include/grape/ekf/observation_models.h
     include/grape/ekf/propagation.h
+    include/grape/ekf/rings.h
     include/grape/ekf/simulation.h
     include/grape/ekf/so3.h
     include/grape/ekf/state.h
@@ -37,7 +38,7 @@ define_module_library(
   NAME ekf
   SOURCES ${SOURCES}
   PUBLIC_HEADERS ${HEADERS}
-  PUBLIC_LINK_LIBS "grape::base;grape::linalg;grape::script;grape::utils")
+  PUBLIC_LINK_LIBS "grape::base;grape::linalg;grape::realtime;grape::script;grape::utils")
 
 # Configuration for the example's simulated vehicle, and a template for real ones. Deployed where
 # grape::utils::resolveFilePath() finds it as "ekf/ekf.lua".
@@ -48,5 +49,6 @@ install(
   DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${CONF_DEST_DIR}
   COMPONENT runtime)
 
+add_subdirectory(apps)
 add_subdirectory(examples)
 add_subdirectory(tests)
