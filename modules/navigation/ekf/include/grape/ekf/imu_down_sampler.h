@@ -22,8 +22,9 @@ namespace grape::ekf {
 /// - Delta velocities, each resolved in the body frame at the start of its own interval, are
 ///   rotated into the body frame at the start of the period before being summed.
 ///
-/// Coning compensation between raw samples (see Savage 1998) belongs upstream, in the IMU driver,
-/// where the raw rate is available.
+/// This is exact for the coning and sculling between raw samples. Within a raw sample it belongs
+/// upstream, in the IMU driver, where the raw rate is available: for example Savage's two-sample
+/// correction (Savage 1998; PX4 IntegratorConing). See docs/ekf_primer.md, section 5.1.
 class ImuDownSampler {
 public:
   /// @param period Target filter period (> 0)

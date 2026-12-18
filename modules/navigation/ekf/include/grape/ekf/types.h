@@ -56,7 +56,8 @@ struct Geodetic {
 ///
 /// Integrated increments (rather than instantaneous rates) are what good IMU drivers produce: they
 /// preserve the information lost between samples and allow coning compensation upstream. Use
-/// fromRates() if the driver only reports rates.
+/// fromRates() if the driver only reports rates: it assumes each rate constant over its interval,
+/// so it has no coning correction within the interval (docs/ekf_primer.md, section 5.1).
 struct ImuSample {
   Timestamp time;                        //!< End of the integration interval
   Seconds delta_time{ 0. };              //!< Integration interval (> 0)

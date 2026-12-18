@@ -128,7 +128,7 @@ Measurement update | Sequential scalar, Joseph form, gated at the prior, order-i
 Jacobians | SymForce, from a symbolic derivation | Hand-derived, checked against finite differences in tests
 Delayed fusion horizon | IMU and aid ring buffers, `EKF2_DELAY_MAX` | Same (`TimeBuffer`, `Config::max_delay`)
 Output predictor | Complementary filter at IMU rate | Exact re-propagation of the buffered IMU samples
-IMU down-sampling | Coning-corrected accumulation to `EKF2_PREDICT_US` | Rotation-composing accumulation; coning correction left to the driver
+IMU down-sampling | Coning-corrected accumulation to `EKF2_PREDICT_US` | Rotation-composing accumulation: exact between raw samples; within them, left to the driver (primer, section 5.1)
 Height | Reference source (`EKF2_HGT_REF`) plus offset estimators for the others | Same, for barometer and GNSS
 Magnetometer | 3-axis fusion, heading-only mode, declination fusion, field from WMM tables | Same, with declination from `Config`
 Dual-antenna heading | `EKF2_GPS_CTRL` yaw bit, `EKF2_GPS_YAW_OFF` | Any baseline vector in body, from `Config`
@@ -174,8 +174,8 @@ then check the new Jacobian blocks automatically.
 The estimator is a library. A typical application on the Pi has:
 
 - **One driver per sensor**, each converting raw readings to the sample structures. For example: an
-  SPI IMU read on its data-ready interrupt (rates to `ImuSample::fromRates()`, rotated into the
-  vehicle body frame); a dual-antenna receiver pair (such as two u-blox F9P in moving-base
+  SPI IMU read on its data-ready interrupt, at 1 kHz or more so that `ImuSample::fromRates()`
+  leaves little coning uncorrected (rates rotated into the vehicle body frame); a dual-antenna receiver pair (such as two u-blox F9P in moving-base
   configuration, where `UBX-NAV-PVT` gives `GnssSample` and `UBX-NAV-RELPOSNED` gives the baseline
   heading and its accuracy for `GnssHeadingSample`); an I²C barometer (pressure to altitude with
   `pressureAltitude()`); and a calibrated magnetometer.
@@ -271,5 +271,7 @@ the accelerometer and magnetometer correct attitude.
 
 - PX4-Autopilot, `src/modules/ekf2/EKF/`.
 - J. Solà, "Quaternion kinematics for the error-state Kalman filter", arXiv:1711.02508, 2017.
+- P. G. Savage, "Strapdown Inertial Navigation Integration Algorithm Design, Part 1: Attitude
+  Algorithms", Journal of Guidance, Control, and Dynamics 21(1), 1998.
 - P. D. Groves, "Principles of GNSS, Inertial, and Multisensor Integrated Navigation Systems",
   2nd ed., Artech House, 2013.
