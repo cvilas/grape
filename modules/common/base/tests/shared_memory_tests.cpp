@@ -9,8 +9,13 @@
 #include <random>
 #include <thread>
 
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
 #include "catch2/catch_test_macros.hpp"
 #include "grape/shared_memory.h"
+#include "grape/utils/scope_guard.h"
 
 namespace {
 
@@ -114,6 +119,9 @@ TEST_CASE("Failed creation removes the shared memory object", "[SharedMemory]") 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("A region has one owner until it closes", "[SharedMemory]") {
   const auto test_shm_name = createUniqueShmName();
+  const auto cleanup = grape::ScopeGuard{ [&test_shm_name] {
+    std::ignore = ShMem::remove(test_shm_name);  // also when a check fails
+  } };
   REQUIRE_FALSE(ShMem::own(test_shm_name, ShMem::IfAbsent::Fail));
 
   auto owner = ShMem::own(test_shm_name, ShMem::IfAbsent::Create);
@@ -135,13 +143,36 @@ TEST_CASE("A region has one owner until it closes", "[SharedMemory]") {
   auto next = ShMem::own(test_shm_name, ShMem::IfAbsent::Fail);
   REQUIRE(next.has_value());
   REQUIRE(next->data().size_bytes() == TEST_SHM_SIZE);
+}
 
-  std::ignore = ShMem::remove(test_shm_name);
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("A region sized but not mapped cannot be sized again", "[SharedMemory]") {
+  // As after allocate() sized the object and then failed to map it: sizing it again could shrink
+  // it under another process's mapping
+  const auto test_shm_name = createUniqueShmName();
+  const auto cleanup = grape::ScopeGuard{ [&test_shm_name] {
+    std::ignore = ShMem::remove(test_shm_name);  // also when a check fails
+  } };
+  auto owner = ShMem::own(test_shm_name, ShMem::IfAbsent::Create);
+  REQUIRE(owner.has_value());
+  REQUIRE(owner->data().empty());
+  const auto fd = ::shm_open(test_shm_name.c_str(), O_RDWR, 0);
+  REQUIRE(fd >= 0);
+  REQUIRE(::ftruncate(fd, TEST_SHM_SIZE) == 0);
+  ::close(fd);
+
+  REQUIRE_FALSE(owner->allocate(TEST_SHM_SIZE / 2));
+  const auto observer = ShMem::open(test_shm_name, ShMem::Access::ReadOnly);
+  REQUIRE(observer.has_value());
+  REQUIRE(observer->data().size_bytes() == TEST_SHM_SIZE);
 }
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("An owner unlinks its own region only", "[SharedMemory]") {
   const auto test_shm_name = createUniqueShmName();
+  const auto cleanup = grape::ScopeGuard{ [&test_shm_name] {
+    std::ignore = ShMem::remove(test_shm_name);  // also when a check fails
+  } };
   auto first = ShMem::own(test_shm_name, ShMem::IfAbsent::Create);
   REQUIRE(first.has_value());
   REQUIRE(first->unlink());

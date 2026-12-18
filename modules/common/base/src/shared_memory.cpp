@@ -203,6 +203,15 @@ auto SharedMemory::allocate(std::size_t size) -> std::expected<void, Error> {
   if (owned_.empty() or not data_.empty() or (size == 0)) {
     return std::unexpected(Error{ "(allocate) needs a non-zero size, and an owned empty region" });
   }
+  // Empty means the object, not just this mapping: an earlier attempt may have sized it and then
+  // failed to map it. Sizing it again could shrink it under another process's mapping.
+  struct stat stats{};
+  if (::fstat(fd_, &stats) == -1) {
+    return std::unexpected(systemError("(fstat) "));
+  }
+  if (stats.st_size != 0) {
+    return std::unexpected(Error{ "(allocate) region is already sized" });
+  }
   if (::ftruncate(fd_, static_cast<off_t>(size)) == -1) {
     return std::unexpected(systemError("(ftruncate) "));
   }
