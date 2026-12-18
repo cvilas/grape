@@ -7,6 +7,7 @@
 #include <cstring>
 #include <print>
 #include <thread>
+#include <tuple>
 
 #include "grape/exception.h"
 #include "grape/realtime/spmcq.h"
@@ -31,25 +32,30 @@ auto main() -> int {
     static constexpr auto NAME = "spmc_example";
 
     const auto producer = [](const std::stop_token& st) {
-      // create
-      const auto config = grape::spmcq::Config{ .frame_length = 8U, .num_frames = 10U };
-      auto buffer = grape::spmcq::Writer::create(NAME, config);
-      if (not buffer) {
-        std::println("'{}' - {}", NAME, buffer.error().message());
-        return;
-      }
+      {
+        // create
+        const auto config = grape::spmcq::Config{ .frame_length = 8U, .num_frames = 10U };
+        auto buffer = grape::spmcq::Writer::create(NAME, config);
+        if (not buffer) {
+          std::println("'{}' - {}", NAME, buffer.error().message());
+          return;
+        }
 
-      // write
-      static constexpr auto WRITE_PERIOD = std::chrono::milliseconds(100);
-      std::uint64_t value = 0;
-      while (not st.stop_requested()) {
-        buffer->visit([&value](std::span<std::byte> frame) -> bool {
-          std::memcpy(frame.data(), &value, sizeof(value));
-          return true;
-        });
-        value++;
-        std::this_thread::sleep_for(WRITE_PERIOD);
+        // write
+        static constexpr auto WRITE_PERIOD = std::chrono::milliseconds(100);
+        std::uint64_t value = 0;
+        while (not st.stop_requested()) {
+          buffer->visit([&value](std::span<std::byte> frame) -> bool {
+            std::memcpy(frame.data(), &value, sizeof(value));
+            return true;
+          });
+          value++;
+          std::this_thread::sleep_for(WRITE_PERIOD);
+        }
       }
+      // The ring outlives its writer, so that readers survive a writer restart. This example is
+      // done with it: remove it.
+      std::ignore = grape::spmcq::Writer::remove(NAME);
       std::println("Producer '{}' exit", NAME);
     };
 
