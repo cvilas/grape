@@ -58,6 +58,8 @@ struct Sources {
   bool mag{ true };
   double gnss_outage_start{ -1. };  //!< (s)
   double gnss_outage_end{ -1. };    //!< (s)
+  double imu_outage_start{ -1. };   //!< No samples at all, as when a reader is lapped (s)
+  double imu_outage_end{ -1. };     //!< (s)
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -72,6 +74,9 @@ auto fly(const ekf::SimulationConfig& sim_config, const ekf::Config& config, dou
   while (ekf::Seconds{ sim.time() - ekf::Simulator::startTime() }.count() < duration) {
     const auto samples = sim.next();
     const auto now = ekf::Seconds{ samples.imu.time - ekf::Simulator::startTime() }.count();
+    if ((now >= sources.imu_outage_start) && (now < sources.imu_outage_end)) {
+      continue;
+    }
     const auto in_outage = (now >= sources.gnss_outage_start) && (now < sources.gnss_outage_end);
     if (samples.gnss && !in_outage) {
       estimator->push(*samples.gnss);
@@ -245,6 +250,27 @@ TEST_CASE("Dead reckoning bridges a GNSS outage", "[ekf][estimator]") {
       });
   CHECK(worst > 0.);
   CHECK(worst < 10.);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("GNSS corrects the estimate after a gap in IMU data", "[ekf][estimator]") {
+  // 4 s without any sample, in a turn: heading is then 45 deg out and position 40 m. GNSS is
+  // rejected by the gates until the reset timeout, counted from the last fusion, resets to it.
+  const auto sim = ekf::SimulationConfig{};
+  const auto config = ekf::test::matchingConfig(sim);
+  const auto recovered = 44. + config.reset_timeout.count();
+  const auto est = fly(sim, config, 80., { .imu_outage_start = 40., .imu_outage_end = 44. },
+                       [recovered](const Errors& err) {
+                         if (err.time > recovered) {
+                           CHECK(std::hypot(err.attitude(0), err.attitude(1)) < 1. * DEG);
+                           CHECK(std::fabs(err.attitude(2)) < 1. * DEG);
+                           CHECK(linalg::norm(err.velocity) < 0.3);
+                           CHECK(std::hypot(err.position(0), err.position(1)) < 1.);
+                         }
+                       });
+  // Velocity, rejected first, resets position too
+  CHECK(est.status().gnss_velocity.resets > 0);
+  CHECK(est.status().gnss_heading.resets > 0);
 }
 
 //-------------------------------------------------------------------------------------------------

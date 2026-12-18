@@ -222,12 +222,14 @@ first, then the IMU ring, so that aiding samples are buffered before the IMU sam
 fusion horizon past them; then it writes the estimate, if it advanced, to `ekf_estimate`. Its main
 thread reads that ring like any other consumer, and prints a status line every second.
 
-**IMU data must not be skipped**: the filter integrates every increment. The node reads with
-`Policy::Next` and checks that each IMU sample starts where the previous one ended. A gap of over
-0.1 s (a lapped reader, or a stalled driver) restarts the estimator: the motion over the gap is lost,
-and a filter that has lost track must say so rather than report a confident wrong answer. The cost
-is that the restarted filter must align again, which needs the vehicle still. Lost frames on other
-rings are harmless.
+**IMU data should not be skipped**: the filter integrates every increment. The node reads with
+`Policy::Next`, and counts a gap when an IMU sample does not start where the previous one ended (a
+lapped reader, or a stalled driver). The motion over a gap is lost, and the covariance does not
+know it, so the estimator is briefly overconfident. It carries on regardless, as a mobile robot
+cannot stop to re-align mid-mission: the gates reject GNSS until `reset_timeout`, counted from the
+last fusion, and the states GNSS observes are then reset to it. After a 4 s gap in a turn, 45° of
+heading error and 40 m of position error are gone within a second of the timeout (the test "GNSS
+corrects the estimate after a gap in IMU data"). Lost frames on other rings are harmless.
 
 **Limitations.** A driver that restarts creates a new ring, which a running node does not see:
 restart the node after it. Recording the rings to a file, and replaying them into an `Estimator`
