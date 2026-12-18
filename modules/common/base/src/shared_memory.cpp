@@ -9,7 +9,7 @@
 #include <system_error>
 #include <utility>
 
-#include <fcntl.h>      // for O_RDONLY, O_RDWR, O_CREAT, O_EXCL
+#include <fcntl.h>      // for O_RDONLY, O_RDWR, O_CREAT, O_EXCL, F_OFD_SETLK, F_OFD_GETLK
 #include <sys/mman.h>   // for PROT_READ, shm_open, MAP_FAILED, MAP_SHARED
 #include <sys/stat.h>   // for stat, fstat, S_IRGRP, S_IROTH, S_IRUSR, S_IWGRP
 #include <sys/types.h>  // for off_t
@@ -18,6 +18,19 @@
 #include "grape/utils/scope_guard.h"
 
 namespace grape {
+
+namespace {
+
+//-------------------------------------------------------------------------------------------------
+/// A write lock on the whole object: l_start = 0, l_len = 0 means 'to the end, however large'
+auto wholeObjectLock() -> struct flock {
+  auto lock = flock{};
+  lock.l_type = F_WRLCK;
+  lock.l_whence = SEEK_SET;
+  return lock;
+}
+
+}  // namespace
 
 //-------------------------------------------------------------------------------------------------
 auto SharedMemory::exists(const std::string& name) -> bool {
@@ -64,7 +77,12 @@ auto SharedMemory::create(const std::string& name, std::size_t size, Access acce
     const auto err = std::error_code(errno, std::system_category());
     return std::unexpected(Error{ "(shm_open) ", err.message() });
   }
-  const auto close_fd = ScopeGuard{ [fd] { ::close(fd); } };
+  auto keep_fd = false;
+  const auto close_fd = ScopeGuard{ [fd, &keep_fd] {
+    if (not keep_fd) {
+      ::close(fd);
+    }
+  } };
   auto unlink_on_failure = true;
   const auto rollback = ScopeGuard{ [&name, &unlink_on_failure] {
     if (unlink_on_failure) {
@@ -78,31 +96,11 @@ auto SharedMemory::create(const std::string& name, std::size_t size, Access acce
     return std::unexpected(Error{ "(ftruncate) ", err.message() });
   }
 
-  // note the size we actually got
-  struct stat stats{};
-  if (::fstat(fd, &stats) == -1) {
-    const auto err = std::error_code(errno, std::system_category());
-    return std::unexpected(Error{ "(fstat) ", err.message() });
+  auto shm = map(fd, access);
+  if (shm) {
+    keep_fd = true;
+    unlink_on_failure = false;
   }
-  size = static_cast<std::size_t>(stats.st_size);
-
-  // Map shared memory to this process address space with the desired memory protection
-  /// @note mmap allocates memory as multiples of page size (sysconf(_SC_PAGESIZE)) even if
-  /// requested size is less than page_size.
-  /// @note The address returned is page aligned and meets the alignment requirement of any data
-  /// type on the host
-  const auto prot = ((access == Access::ReadWrite) ? (PROT_READ | PROT_WRITE) : PROT_READ);
-  const auto offset = 0;
-  auto* shm_area = ::mmap(nullptr, size, prot, MAP_SHARED, fd, offset);
-  if (shm_area == MAP_FAILED) {
-    const auto err = std::error_code(errno, std::system_category());
-    return std::unexpected(Error{ "(mmap) ", err.message() });
-  }
-  unlink_on_failure = false;
-
-  SharedMemory shm;
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  shm.data_ = std::span<std::byte>{ reinterpret_cast<std::byte*>(shm_area), size };
   return shm;
 }
 
@@ -117,18 +115,29 @@ auto SharedMemory::open(const std::string& name, Access access)
     const auto err = std::error_code(errno, std::system_category());
     return std::unexpected(Error{ "(shm_open) ", err.message() });
   }
-  const auto close_fd = ScopeGuard{ [fd] { ::close(fd); } };
+  auto shm = map(fd, access);
+  if (not shm) {
+    ::close(fd);
+  }
+  return shm;
+}
 
-  // read size of the shared memory object
+//-------------------------------------------------------------------------------------------------
+auto SharedMemory::map(int fd, Access access) -> std::expected<SharedMemory, Error> {
+  // the size of the object: for a new one, the size actually allocated
   struct stat stats{};
   if (::fstat(fd, &stats) == -1) {
     const auto err = std::error_code(errno, std::system_category());
     return std::unexpected(Error{ "(fstat) ", err.message() });
   }
-
-  // map shared memory to this process address space with the desired memory protection
-  static constexpr auto OFFSET = 0;
   const auto size = static_cast<std::size_t>(stats.st_size);
+
+  // Map shared memory to this process address space with the desired memory protection
+  /// @note mmap allocates memory as multiples of page size (sysconf(_SC_PAGESIZE)) even if
+  /// requested size is less than page_size.
+  /// @note The address returned is page aligned and meets the alignment requirement of any data
+  /// type on the host
+  static constexpr auto OFFSET = 0;
   const auto prot = ((access == Access::ReadWrite) ? (PROT_READ | PROT_WRITE) : PROT_READ);
   auto* shm_area = ::mmap(nullptr, size, prot, MAP_SHARED, fd, OFFSET);
   if (shm_area == MAP_FAILED) {
@@ -139,16 +148,37 @@ auto SharedMemory::open(const std::string& name, Access access)
   SharedMemory shm;
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
   shm.data_ = std::span<std::byte>{ reinterpret_cast<std::byte*>(shm_area), size };
+  shm.fd_ = fd;
   return shm;
 }
 
 //-------------------------------------------------------------------------------------------------
+// Not const, though no member changes: the lock is state of the region, held through fd_
+// NOLINTNEXTLINE(readability-make-member-function-const)
+auto SharedMemory::tryLock() -> bool {
+  auto lock = wholeObjectLock();
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
+  return (fd_ >= 0) && (::fcntl(fd_, F_OFD_SETLK, &lock) == 0);
+}
+
+//-------------------------------------------------------------------------------------------------
+auto SharedMemory::isLocked() const -> bool {
+  // F_OFD_GETLK reports a lock that would conflict with the one described, without taking it
+  auto lock = wholeObjectLock();
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
+  return (fd_ >= 0) && (::fcntl(fd_, F_OFD_GETLK, &lock) == 0) && (lock.l_type != F_UNLCK);
+}
+
+//-------------------------------------------------------------------------------------------------
 void SharedMemory::close() {
-  if (data_.empty()) {
-    return;
+  if (not data_.empty()) {
+    ::munmap(data_.data(), data_.size_bytes());
+    data_ = {};
   }
-  ::munmap(data_.data(), data_.size_bytes());
-  data_ = {};
+  if (fd_ >= 0) {
+    ::close(fd_);  // releases any lock
+    fd_ = -1;
+  }
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -157,7 +187,8 @@ SharedMemory::~SharedMemory() {
 }
 
 //-------------------------------------------------------------------------------------------------
-SharedMemory::SharedMemory(SharedMemory&& other) noexcept : data_(std::exchange(other.data_, {})) {
+SharedMemory::SharedMemory(SharedMemory&& other) noexcept
+  : data_(std::exchange(other.data_, {})), fd_(std::exchange(other.fd_, -1)) {
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -165,6 +196,7 @@ auto SharedMemory::operator=(SharedMemory&& other) noexcept -> SharedMemory& {
   if (this != &other) {
     close();  // Clean up current state
     data_ = std::exchange(other.data_, {});
+    fd_ = std::exchange(other.fd_, -1);
   }
   return *this;
 }

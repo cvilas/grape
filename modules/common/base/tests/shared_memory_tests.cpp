@@ -112,6 +112,29 @@ TEST_CASE("Failed creation removes the shared memory object", "[SharedMemory]") 
 }
 
 //-------------------------------------------------------------------------------------------------
+TEST_CASE("A lock is held by one open region until it closes", "[SharedMemory]") {
+  const auto test_shm_name = createUniqueShmName();
+  auto owner = ShMem::create(test_shm_name, TEST_SHM_SIZE, ShMem::Access::ReadWrite);
+  auto other = ShMem::open(test_shm_name, ShMem::Access::ReadWrite);
+  const auto observer = ShMem::open(test_shm_name, ShMem::Access::ReadOnly);
+  REQUIRE(owner.has_value());
+  REQUIRE(other.has_value());
+  REQUIRE(observer.has_value());
+
+  REQUIRE_FALSE(observer->isLocked());
+  REQUIRE(owner->tryLock());
+  REQUIRE(observer->isLocked());     // read-only regions can see the lock
+  REQUIRE_FALSE(owner->isLocked());  // a region's own lock does not count
+  REQUIRE_FALSE(other->tryLock());
+
+  owner->close();  // as when the owning process exits
+  REQUIRE_FALSE(observer->isLocked());
+  REQUIRE(other->tryLock());
+
+  std::ignore = ShMem::remove(test_shm_name);
+}
+
+//-------------------------------------------------------------------------------------------------
 TEST_CASE("SharedMemory move semantics", "[SharedMemory]") {
   SECTION("Move constructor works correctly") {
     const auto test_shm_name = createUniqueShmName();
