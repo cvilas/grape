@@ -26,19 +26,20 @@ design of PX4's EKF2, written to be learnt from and built on.
 
 ## Usage
 
+The configuration is a Lua script read with the [script](../../common/script/README.md) module.
+[`config/ekf.lua`](./config/ekf.lua) sets every value, with units and the equivalent PX4 parameters:
+copy it for your vehicle.
+
 ```cpp
 #include "grape/ekf/estimator.h"
+#include "grape/script/script.h"
 
 using namespace grape::ekf;
-using grape::linalg::Displacement;
 
-auto config = Config{};
-config.gnss.antenna = Displacement<Body, Body, PrimaryAntenna>{ Vec3{ 0.1, 0., -0.2 } };  // m
-config.gnss_heading.enabled = true;
-config.gnss_heading.baseline = Displacement<Body, PrimaryAntenna, SecondaryAntenna>{ Vec3{ 0., 1., 0. } };
-config.mag.declination = 0.02;  // rad, east of true north
+const auto script = grape::script::ConfigScript{ std::filesystem::path{ "my_vehicle.lua" } };
+const auto config = Config::fromConfig(script.table());  // complete and valid, or throws
 
-auto estimator = Estimator::create(config);  // validates the configuration
+auto estimator = Estimator::create(config);
 if (!estimator) { /* estimator.error().message() */ }
 
 // From the drivers, as samples arrive:
@@ -50,10 +51,12 @@ if (const auto est = estimator->estimate()) {
 }
 ```
 
-The example runs the estimator on a simulated flight and prints its errors against truth:
+The example runs the estimator on a simulated flight and prints its errors against truth. It reads
+`ekf/ekf.lua` from the standard locations (see `grape::utils::getSearchPaths()`), or the file given
+with `--config`: edit a copy to see the effect of a tuning change without rebuilding.
 
 ```bash
-grape_ekf_example
+grape_ekf_example [--config=my_ekf.lua]
 ```
 
 ```text

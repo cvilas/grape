@@ -11,6 +11,7 @@
 #include "grape/ekf/propagation.h"
 #include "grape/ekf/types.h"
 #include "grape/error.h"
+#include "grape/script/script.h"
 
 namespace grape::ekf {
 
@@ -18,6 +19,12 @@ namespace grape::ekf {
 // Estimator configuration. SI units throughout. Defaults follow PX4 EKF2 where it has an
 // equivalent parameter (named in the comments), converted to spectral densities at 100 Hz.
 // See docs/tuning.md.
+//
+// Each structure has a fromConfig() factory that builds it whole from a configuration script
+// table (grape::script), so that a configuration can be const. The script's keys are the member
+// names, and every key is required except mag.declination; config/ekf.lua is a complete example.
+// The factories throw (grape::panic) on a missing key, a value of the wrong type, and, in
+// Config::fromConfig(), a configuration that fails validate().
 //=================================================================================================
 
 /// Which height source the altitude follows directly. Others are fused through an offset estimate
@@ -38,6 +45,8 @@ enum class MagFusion : std::uint8_t {
 //-------------------------------------------------------------------------------------------------
 /// Initial alignment: the vehicle must be still while the filter levels itself
 struct AlignmentConfig {
+  [[nodiscard]] static auto fromConfig(const script::ConfigTable& table) -> AlignmentConfig;
+
   Seconds duration{ 1. };                 //!< Averaging time for the accelerometer
   double max_angular_rate{ 0.1 };         //!< Rotation above this (rad/s) restarts alignment
   double max_specific_force_error{ 1. };  //!< ||f| - g| above this (m/s²) restarts alignment
@@ -53,6 +62,8 @@ struct AlignmentConfig {
 
 //-------------------------------------------------------------------------------------------------
 struct ImuConfig {
+  [[nodiscard]] static auto fromConfig(const script::ConfigTable& table) -> ImuConfig;
+
   Seconds filter_period{ 0.01 };   //!< EKF2_PREDICT_US: prediction (and fusion) period
   double gyro_bias_limit{ 0.2 };   //!< Gyro bias estimate is clamped to ± this (rad/s)
   double accel_bias_limit{ 0.4 };  //!< EKF2_ABL_LIM: accelerometer bias clamp (m/s²)
@@ -60,6 +71,8 @@ struct ImuConfig {
 
 //-------------------------------------------------------------------------------------------------
 struct GnssConfig {
+  [[nodiscard]] static auto fromConfig(const script::ConfigTable& table) -> GnssConfig;
+
   bool enabled{ true };
   Seconds delay{ 0.11 };  //!< SENS_GNSS0_DELAY: subtracted from sample times
   linalg::Displacement<Body, Body, PrimaryAntenna> antenna;  //!< SENS_GNSS0_OFF*: lever arm (m)
@@ -76,6 +89,8 @@ struct GnssConfig {
 
 //-------------------------------------------------------------------------------------------------
 struct GnssHeadingConfig {
+  [[nodiscard]] static auto fromConfig(const script::ConfigTable& table) -> GnssHeadingConfig;
+
   bool enabled{ false };
   Seconds delay{ 0.11 };  //!< Subtracted from sample times
   /// Baseline from primary to secondary antenna, in the body frame (m). Must not be vertical.
@@ -86,6 +101,8 @@ struct GnssHeadingConfig {
 
 //-------------------------------------------------------------------------------------------------
 struct BaroConfig {
+  [[nodiscard]] static auto fromConfig(const script::ConfigTable& table) -> BaroConfig;
+
   bool enabled{ true };
   Seconds delay{ 0. };          //!< EKF2_BARO_DELAY
   double noise{ 1. };           //!< EKF2_BARO_NOISE (m). PX4's 3.5 m allows for propeller wash.
@@ -95,18 +112,24 @@ struct BaroConfig {
 
 //-------------------------------------------------------------------------------------------------
 struct MagConfig {
+  [[nodiscard]] static auto fromConfig(const script::ConfigTable& table) -> MagConfig;
+
   MagFusion fusion{ MagFusion::Full };
   Seconds delay{ 0. };   //!< EKF2_MAG_DELAY
   double noise{ 5e-6 };  //!< EKF2_MAG_NOISE (T per axis)
   double gate{ 3. };     //!< EKF2_MAG_GATE (standard deviations)
   /// Local declination (rad, east of true north). Without it, and without GNSS heading, true
-  /// heading is not observable: the filter then reports magnetic heading.
+  /// heading is not observable: the filter then reports magnetic heading. Optional in a script:
+  /// leave it out (or nil) when unknown.
   std::optional<double> declination;
   double declination_std{ 0.02 };  //!< Uncertainty of the declination (rad)
 };
 
 //-------------------------------------------------------------------------------------------------
 struct Config {
+  /// @return Configuration read from a script table. Throws if it is incomplete or invalid.
+  [[nodiscard]] static auto fromConfig(const script::ConfigTable& table) -> Config;
+
   /// EKF2_DELAY_MAX: how far the fusion horizon lags the newest IMU sample. Must exceed every
   /// sensor delay plus its transport latency.
   Seconds max_delay{ 0.2 };

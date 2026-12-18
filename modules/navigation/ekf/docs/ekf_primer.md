@@ -516,18 +516,20 @@ Sequential Joseph update, gating, masks | [`kalman_update.cpp`](../src/kalman_up
 Observation models and Jacobians | [`observation_models.cpp`](../src/observation_models.cpp)
 Height offsets | [`height_bias_estimator.cpp`](../src/height_bias_estimator.cpp)
 Delayed horizon, alignment, resets, sensor logic | [`estimator.cpp`](../src/estimator.cpp)
-Configuration and defaults | [`config.h`](../include/grape/ekf/config.h), [tuning.md](./tuning.md)
+Configuration and defaults | [`config.h`](../include/grape/ekf/config.h), [`ekf.lua`](../config/ekf.lua), [tuning.md](./tuning.md)
 Simulated flight and sensors | [`simulation.cpp`](../src/simulation.cpp)
 
 ## 11. Experiments
 
 Run the example (`grape_ekf_example`) or the tests (`grape_ekf_tests`) after each change.
+Configuration changes need no rebuild: copy [`config/ekf.lua`](../config/ekf.lua), edit the copy,
+and run `grape_ekf_example --config=my_ekf.lua`.
 
-1. **Remove a heading source.** In the example, set `config.gnss_heading.enabled = false`, then also
-   `config.mag.fusion = MagFusion::Disabled`. Watch heading converge only once the vehicle starts
+1. **Remove a heading source.** In the script, set `gnss_heading.enabled = false`, then also
+   `mag.fusion = "Disabled"`. Watch heading converge only once the vehicle starts
    turning. Then set `SimulationConfig::turn_radius` very large (straight flight): heading never
    converges, and its 1σ says so.
-2. **Get the delay wrong.** Set `config.gnss.delay` to zero while the simulator delays GNSS by
+2. **Get the delay wrong.** Set `gnss.delay = 0` while the simulator delays GNSS by
    0.1 s. Expect position errors of the order of speed × delay (1 m at 10 m/s), and higher GNSS
    test ratios.
 3. **Lose GNSS.** Skip GNSS samples for 30 s. Position 1σ grows roughly with t², and the error
@@ -537,11 +539,11 @@ Run the example (`grape_ekf_example`) or the tests (`grape_ekf_tests`) after eac
    symmetric.
 5. **Break F.** Use the start-of-interval attitude for the gyro bias block of `F`. The finite
    difference test catches a 0.5% error.
-6. **Mistune.** Multiply `process_noise.accel_noise` by 10, then divide it by 10. Too large: the
+6. **Mistune.** In the script, multiply `process_noise.accel_noise` by 10, then divide it by 10. Too large: the
    filter trusts GNSS more and is noisier. Too small: it becomes overconfident, and errors exceed 3σ
    more often (the consistency test measures this).
 7. **Disturb the magnetometer.** Add a few µT to the simulated field for 10 s. Compare
-   `MagFusion::Full` with `MagFusion::HeadingOnly` in roll and pitch.
+   `mag.fusion = "Full"` with `"HeadingOnly"` in roll and pitch.
 
 ## 12. Glossary
 

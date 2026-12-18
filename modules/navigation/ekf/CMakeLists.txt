@@ -4,7 +4,7 @@
 
 declare_module(
   NAME ekf
-  DEPENDS_ON_MODULES "base;linalg;utils"
+  DEPENDS_ON_MODULES "base;conio;linalg;script;utils"
   DEPENDS_ON_EXTERNAL_PROJECTS "")
 
 set(HEADERS
@@ -37,7 +37,16 @@ define_module_library(
   NAME ekf
   SOURCES ${SOURCES}
   PUBLIC_HEADERS ${HEADERS}
-  PUBLIC_LINK_LIBS "grape::base;grape::linalg;grape::utils")
+  PUBLIC_LINK_LIBS "grape::base;grape::linalg;grape::script;grape::utils")
+
+# Configuration for the example's simulated vehicle, and a template for real ones. Deployed where
+# grape::utils::resolveFilePath() finds it as "ekf/ekf.lua".
+set(CONF_DEST_DIR ${CMAKE_PROJECT_NAME}/ekf)
+configure_file(config/ekf.lua ${CMAKE_BINARY_DIR}/share/${CONF_DEST_DIR}/ekf.lua COPYONLY)
+install(
+  FILES config/ekf.lua
+  DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${CONF_DEST_DIR}
+  COMPONENT runtime)
 
 add_subdirectory(examples)
 add_subdirectory(tests)

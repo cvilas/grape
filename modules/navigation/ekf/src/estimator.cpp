@@ -53,8 +53,7 @@ constexpr auto MAG_FIELD_ONLY_MASK = maskOf(state::MAG_FIELD, state::MAG_BIAS);
 auto Estimator::create(const Config& config) -> std::expected<Estimator, Error> {
   return validate(config).and_then([](const Config& valid) -> std::expected<Estimator, Error> {
     if (std::ceil(valid.max_delay / valid.imu.filter_period) >= static_cast<double>(IMU_CAPACITY)) {
-      return std::unexpected(
-          Error{ { "max_delay / imu.filter_period exceeds IMU buffer capacity" } });
+      return std::unexpected(Error{ "max_delay / imu.filter_period exceeds IMU buffer capacity" });
     }
     return Estimator{ valid };
   });

@@ -52,21 +52,6 @@ auto errors(const ekf::Estimate& est, const ekf::Truth& truth) -> Errors {
 }
 
 //-------------------------------------------------------------------------------------------------
-/// Estimator configuration matching the simulated sensors
-auto matchingConfig(const ekf::SimulationConfig& sim) -> ekf::Config {
-  auto config = ekf::Config{};
-  config.gnss.delay = sim.gnss_delay;
-  config.gnss.antenna =
-      linalg::Displacement<ekf::Body, ekf::Body, ekf::PrimaryAntenna>{ sim.antenna };
-  config.gnss_heading.enabled = true;
-  config.gnss_heading.delay = sim.gnss_delay;
-  config.gnss_heading.baseline =
-      linalg::Displacement<ekf::Body, ekf::PrimaryAntenna, ekf::SecondaryAntenna>{ sim.baseline };
-  config.mag.declination = std::atan2(sim.earth_field(1), sim.earth_field(0));
-  return config;
-}
-
-//-------------------------------------------------------------------------------------------------
 /// Which simulated sources reach the estimator
 struct Sources {
   bool gnss_heading{ true };
@@ -148,7 +133,7 @@ TEST_CASE("Invalid configurations are refused", "[ekf][estimator]") {
 TEST_CASE("The estimator aligns while still, then navigates", "[ekf][estimator]") {
   const auto sim = ekf::SimulationConfig{};
   auto first = -1.;
-  const auto est = fly(sim, matchingConfig(sim), 4., {}, [&first](const Errors& err) {
+  const auto est = fly(sim, ekf::test::matchingConfig(sim), 4., {}, [&first](const Errors& err) {
     if (first < 0.) {
       first = err.time;
       // Levelled from the accelerometer, heading from the magnetometer
@@ -171,7 +156,7 @@ TEST_CASE("With all sensors, errors are small and consistent with the covariance
   const auto sim = ekf::SimulationConfig{};
   auto consistency = Consistency{};
   auto datum_error = std::optional<double>{};
-  const auto est = fly(sim, matchingConfig(sim), 90., {}, [&](const Errors& err) {
+  const auto est = fly(sim, ekf::test::matchingConfig(sim), 90., {}, [&](const Errors& err) {
     if (err.time < 20.) {
       return;
     }
@@ -218,7 +203,7 @@ TEST_CASE("With all sensors, errors are small and consistent with the covariance
 TEST_CASE("Magnetometer and declination give true heading without dual-antenna GNSS",
           "[ekf][estimator]") {
   const auto sim = ekf::SimulationConfig{};
-  fly(sim, matchingConfig(sim), 60., { .gnss_heading = false }, [](const Errors& err) {
+  fly(sim, ekf::test::matchingConfig(sim), 60., { .gnss_heading = false }, [](const Errors& err) {
     if (err.time > 20.) {
       CHECK(std::fabs(err.attitude(2)) < 2. * DEG);
     }
@@ -231,7 +216,7 @@ TEST_CASE("Heading is learnt from GNSS velocity once the vehicle accelerates", "
   // the vehicle accelerates: the accelerometer's horizontal specific force, rotated by a wrong
   // heading, predicts a velocity change in the wrong direction.
   const auto sim = ekf::SimulationConfig{};
-  auto config = matchingConfig(sim);
+  auto config = ekf::test::matchingConfig(sim);
   config.mag.fusion = ekf::MagFusion::Disabled;
   // How well depends on how hard the vehicle manoeuvres: check against the filter's own 3σ
   fly(sim, config, 60., { .gnss_heading = false, .mag = false }, [](const Errors& err) {
@@ -246,8 +231,8 @@ TEST_CASE("Heading is learnt from GNSS velocity once the vehicle accelerates", "
 TEST_CASE("Dead reckoning bridges a GNSS outage", "[ekf][estimator]") {
   const auto sim = ekf::SimulationConfig{};
   auto worst = 0.;
-  fly(sim, matchingConfig(sim), 70., { .gnss_outage_start = 40., .gnss_outage_end = 50. },
-      [&worst](const Errors& err) {
+  fly(sim, ekf::test::matchingConfig(sim), 70.,
+      { .gnss_outage_start = 40., .gnss_outage_end = 50. }, [&worst](const Errors& err) {
         const auto horizontal = std::hypot(err.position(0), err.position(1));
         if ((err.time >= 40.) && (err.time <= 50.)) {
           worst = std::max(worst, horizontal);
@@ -266,7 +251,7 @@ TEST_CASE("Dead reckoning bridges a GNSS outage", "[ekf][estimator]") {
 TEST_CASE("GNSS can be the height reference, with the barometer offset estimated",
           "[ekf][estimator]") {
   const auto sim = ekf::SimulationConfig{};
-  auto config = matchingConfig(sim);
+  auto config = ekf::test::matchingConfig(sim);
   config.height_reference = ekf::HeightReference::Gnss;
   fly(sim, config, 60., {}, [](const Errors& err) {
     if (err.time > 10.) {
