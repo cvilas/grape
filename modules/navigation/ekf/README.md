@@ -65,9 +65,20 @@ grape_ekf_example [--config=my_ekf.lua]
   60.0    0.087   0.472   -0.100  0.201    0.037  0.114    0.081  0.163    0.062  0.113
 ```
 
-## Using it on a Raspberry Pi 5
+## Running it as a process
 
-See [design.md](./docs/design.md#running-on-a-raspberry-pi-5): one driver per sensor converting
-readings to sample structures, one estimator thread, and `CLOCK_MONOTONIC` time stamps.
-[Connecting drivers](./docs/design.md#connecting-drivers-implementation-hints) explains how to feed
-the estimator through GRAPE's `MPSCQueue` (driver threads) or `spmcq` rings (driver processes).
+`grape_ekf_node` runs the estimator on samples that sensor drivers write into shared-memory rings,
+one per sensor ([`rings.h`](./include/grape/ekf/rings.h)), and writes each estimate to the
+`ekf_estimate` ring for any process to read. `grape_ekf_sim` stands in for the drivers with the
+simulated flight. Start the node first: it waits for the rings, and must see the vehicle still to
+align.
+
+```bash
+grape_ekf_node [--config=my_ekf.lua]   # terminal 1
+grape_ekf_sim                          # terminal 2
+```
+
+A driver for real hardware fills the sample structures and writes them with
+`rings::createWriter<ImuSample>()` and `rings::write()`. See
+[Connecting drivers](./docs/design.md#connecting-drivers) and, for the Raspberry Pi 5,
+[design.md](./docs/design.md#running-on-a-raspberry-pi-5).

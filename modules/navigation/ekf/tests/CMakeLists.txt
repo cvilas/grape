@@ -10,4 +10,5 @@ define_module_test(
           kalman_update_tests.cpp
           observation_models_tests.cpp
           propagation_tests.cpp
+          rings_tests.cpp
           so3_tests.cpp)
