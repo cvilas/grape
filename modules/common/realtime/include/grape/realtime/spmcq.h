@@ -180,8 +180,8 @@ private:
   std::span<const std::byte> metadata_;
   std::span<const std::byte> frames_;
   const std::uint64_t* write_count_ptr_{};
-  const std::uint64_t* retired_ptr_{};
   std::uint64_t read_count_{};
+  const std::uint64_t* retired_ptr_{};  //!< Last: keeps the members visit() uses where they were
 };
 
 //-------------------------------------------------------------------------------------------------
