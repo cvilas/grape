@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <numbers>
 #include <optional>
 
@@ -24,6 +25,30 @@ using ekf::Vec3;
 // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
 
 constexpr auto DEG = std::numbers::pi / 180.;
+constexpr auto NOT_A_NUMBER = std::numeric_limits<double>::quiet_NaN();
+
+//-------------------------------------------------------------------------------------------------
+/// @return Copy of a sample with a value that is not finite
+auto poisoned(ekf::ImuSample sample) -> ekf::ImuSample {
+  sample.delta_velocity = linalg::Vector3<ekf::Body>{ Vec3{ NOT_A_NUMBER, 0., 0. } };
+  return sample;
+}
+auto poisoned(ekf::GnssSample sample) -> ekf::GnssSample {
+  sample.velocity = linalg::Vector3<ekf::Ned>{ Vec3{ NOT_A_NUMBER, 0., 0. } };
+  return sample;
+}
+auto poisoned(ekf::GnssHeadingSample sample) -> ekf::GnssHeadingSample {
+  sample.heading = NOT_A_NUMBER;
+  return sample;
+}
+auto poisoned(ekf::BaroSample sample) -> ekf::BaroSample {
+  sample.altitude = NOT_A_NUMBER;
+  return sample;
+}
+auto poisoned(ekf::MagSample sample) -> ekf::MagSample {
+  sample.field = linalg::Vector3<ekf::Body>{ Vec3{ NOT_A_NUMBER, 0., 0. } };
+  return sample;
+}
 
 //-------------------------------------------------------------------------------------------------
 /// Estimate errors against truth, and their 1σ
@@ -60,6 +85,9 @@ struct Sources {
   double gnss_outage_end{ -1. };    //!< (s)
   double imu_outage_start{ -1. };   //!< No samples at all, as when a reader is lapped (s)
   double imu_outage_end{ -1. };     //!< (s)
+  double baro_step{ 0. };           //!< Added to barometer readings from baro_step_start (m)
+  double baro_step_start{ -1. };    //!< (s)
+  bool poisoned{ false };           //!< Push a non-finite copy of every sample before it
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -71,6 +99,12 @@ auto fly(const ekf::SimulationConfig& sim_config, const ekf::Config& config, dou
   auto estimator = ekf::Estimator::create(config);
   REQUIRE(estimator.has_value());
   auto next_observation = 1.;
+  const auto push = [&estimator, &sources](const auto& sample) {
+    if (sources.poisoned) {
+      static_cast<void>(estimator->push(poisoned(sample)));
+    }
+    static_cast<void>(estimator->push(sample));
+  };
   while (ekf::Seconds{ sim.time() - ekf::Simulator::startTime() }.count() < duration) {
     const auto samples = sim.next();
     const auto now = ekf::Seconds{ samples.imu.time - ekf::Simulator::startTime() }.count();
@@ -79,18 +113,20 @@ auto fly(const ekf::SimulationConfig& sim_config, const ekf::Config& config, dou
     }
     const auto in_outage = (now >= sources.gnss_outage_start) && (now < sources.gnss_outage_end);
     if (samples.gnss && !in_outage) {
-      estimator->push(*samples.gnss);
+      push(*samples.gnss);
     }
     if (samples.gnss_heading && sources.gnss_heading && !in_outage) {
-      estimator->push(*samples.gnss_heading);
+      push(*samples.gnss_heading);
     }
     if (samples.baro) {
-      estimator->push(*samples.baro);
+      auto baro = *samples.baro;
+      baro.altitude += (now >= sources.baro_step_start) ? sources.baro_step : 0.;
+      push(baro);
     }
     if (samples.mag && sources.mag) {
-      estimator->push(*samples.mag);
+      push(*samples.mag);
     }
-    static_cast<void>(estimator->push(samples.imu));
+    push(samples.imu);
     if (const auto est = estimator->estimate(); est && (now >= next_observation)) {
       next_observation += 1.;
       observe(errors(*est, sim.truth(est->time)));
@@ -132,6 +168,51 @@ TEST_CASE("Invalid configurations are refused", "[ekf][estimator]") {
   config = ekf::Config{};
   config.gnss_heading.enabled = true;  // with a zero baseline
   CHECK_FALSE(ekf::Estimator::create(config).has_value());
+
+  // Values that are not finite
+  config = ekf::Config{};
+  config.gnss_heading.enabled = true;
+  config.gnss_heading.baseline =
+      decltype(config.gnss_heading.baseline){ Vec3{ NOT_A_NUMBER, 1., 0. } };
+  CHECK_FALSE(ekf::Estimator::create(config).has_value());
+
+  config = ekf::Config{};
+  config.gnss.antenna = decltype(config.gnss.antenna){ Vec3{ 0., NOT_A_NUMBER, 0. } };
+  CHECK_FALSE(ekf::Estimator::create(config).has_value());
+
+  config = ekf::Config{};
+  config.mag.declination = std::numeric_limits<double>::infinity();
+  CHECK_FALSE(ekf::Estimator::create(config).has_value());
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("The fusion horizon trails the newest IMU sample by max_delay", "[ekf][estimator]") {
+  // At 3 ms, raw samples make 9 ms filter periods, not the nominal 10 ms: a horizon counted in
+  // filter periods would fall short of max_delay
+  auto sim = ekf::SimulationConfig{};
+  sim.imu_period = ekf::Seconds{ 0.003 };
+  const auto config = ekf::test::matchingConfig(sim);
+  const auto est = fly(sim, config, 5., {}, [](const Errors&) {});
+  const auto estimate = est.estimate();
+  REQUIRE(estimate.has_value());
+  const auto newest = estimate->time;  // NOLINT(bugprone-unchecked-optional-access)
+  const auto lag = ekf::Seconds{ newest - est.status().fusion_time };
+  CHECK(lag >= config.max_delay);
+  CHECK(lag < config.max_delay + config.imu.filter_period);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Samples with values that are not finite are dropped", "[ekf][estimator]") {
+  const auto sim = ekf::SimulationConfig{};
+  const auto est =
+      fly(sim, ekf::test::matchingConfig(sim), 40., { .poisoned = true }, [](const Errors& err) {
+        if (err.time > 20.) {
+          CHECK(std::hypot(err.attitude(0), err.attitude(1)) < 1. * DEG);
+          CHECK(std::fabs(err.attitude(2)) < 1. * DEG);
+          CHECK(std::hypot(err.position(0), err.position(1)) < 1.);
+        }
+      });
+  CHECK(est.status().numerical_failures == 0);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -284,6 +365,20 @@ TEST_CASE("GNSS can be the height reference, with the barometer offset estimated
       CHECK(std::fabs(err.position(2)) < 1.);
     }
   });
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("The height reference recovers from a step in its reading", "[ekf][estimator]") {
+  // A barometer step, as from a door closing on a cabin, is rejected at first. After the reset
+  // timeout the altitude is reset to the barometer, once: the reset must remove the step from
+  // the innovation, not carry it into the offset.
+  const auto sim = ekf::SimulationConfig{};
+  const auto config = ekf::test::matchingConfig(sim);
+  REQUIRE(config.height_reference == ekf::HeightReference::Baro);
+  const auto est = fly(sim, config, 60., { .baro_step = 20., .baro_step_start = 30. },
+                       [](const Errors& /*err*/) {});
+  CHECK(est.status().baro.resets == 1);
+  CHECK(est.status().baro.fusing);
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)

@@ -51,14 +51,20 @@ struct FusionResult {
 [[nodiscard]] auto testRatio(const Covariance& covariance, const ScalarObservation& obs,
                              double gate) -> double;
 
-/// Fuses the components of one observation, sequentially, in a way that does not depend on their
-/// order:
+/// Fuses the components of one observation, sequentially:
 ///
-/// 1. All components are gated against the prior. If any fails, nothing is fused.
+/// 1. All components are gated against the prior. If any fails, nothing is fused. If P is not a
+///    valid covariance, nothing is fused and the result says so.
 /// 2. Each component updates the covariance with the Joseph form, which stays valid when gains are
 ///    masked. Its innovation is corrected to first order for the correction accumulated from the
 ///    components before it.
 /// 3. The accumulated correction is returned, to be injected once into the nominal state.
+///
+/// Without a mask the result does not depend on the order of the components: it is the batch
+/// update. With one it does, a little: each masked gain is sub-optimal, given the components
+/// before it. The Joseph form keeps P the covariance of the estimate that results, in any order,
+/// so the filter stays consistent. A joint masked update would be order free; PX4 also fuses
+/// sequentially.
 ///
 /// @param covariance P, updated in place only when the result is FusionStatus::Fused
 /// @param observations Components, all linearised at the same (prior) nominal state

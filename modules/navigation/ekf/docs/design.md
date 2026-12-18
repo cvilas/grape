@@ -124,7 +124,7 @@ Gravity | Latitude-dependent normal gravity (v1.18) | Same, plus a free-air grad
 Earth rate, transport rate, Coriolis | Modelled | Modelled, including the transport rate in the attitude prediction
 Precision | `float` (microcontrollers) | `double`
 Covariance prediction | SymForce-generated sparse code | Dense `F P Fᵀ + Q` with analytic `F`
-Measurement update | Sequential scalar, Joseph form, gated at the prior, order-invariant (2026) | Same
+Measurement update | Sequential scalar, Joseph form, gated at the prior, order-invariant unless masked (2026) | Same
 Jacobians | SymForce, from a symbolic derivation | Hand-derived, checked against finite differences in tests
 Delayed fusion horizon | IMU and aid ring buffers, `EKF2_DELAY_MAX` | Same (`TimeBuffer`, `Config::max_delay`)
 Output predictor | Complementary filter at IMU rate | Exact re-propagation of the buffered IMU samples
@@ -162,6 +162,10 @@ then check the new Jacobian blocks automatically.
   symmetric and positive definite without ad hoc fixes.
 - **Commit on success.** An update works on a copy of `P` and commits only if every component
   succeeded and the result is finite.
+- **Finite inputs only.** `push()` drops a sample with any value that is not finite. A NaN reaching
+  a reset, which no gate guards, would spread through the whole state.
+- **Resets carry `P` with them.** Correcting the attitude, or turning the heading, changes what the
+  attitude error is measured from. `P` is transformed to match (primer, section 3.3).
 - **Clamped biases.** Bias estimates are clamped to `Config::imu` limits after every update, as in
   PX4.
 

@@ -283,10 +283,17 @@ auto validate(const Config& config) -> std::expected<Config, Error> {
   if (!reference_enabled) {
     return std::unexpected(Error{ "height_reference names a disabled source" });
   }
+  if (!linalg::detail::isFinite(config.gnss.antenna.coordinates())) {
+    return std::unexpected(Error{ "gnss.antenna must be finite" });
+  }
+  if (config.mag.declination && !std::isfinite(*config.mag.declination)) {
+    return std::unexpected(Error{ "mag.declination must be finite" });
+  }
   if (config.gnss_heading.enabled) {
     const auto& baseline = config.gnss_heading.baseline.coordinates();
     static constexpr auto MIN_HORIZONTAL_BASELINE = 0.1;  // m
-    if (std::hypot(baseline(0), baseline(1)) < MIN_HORIZONTAL_BASELINE) {
+    if (!linalg::detail::isFinite(baseline) ||
+        !(std::hypot(baseline(0), baseline(1)) >= MIN_HORIZONTAL_BASELINE)) {
       return std::unexpected(
           Error{ "gnss_heading.baseline must have a horizontal component of at least 0.1 m" });
     }

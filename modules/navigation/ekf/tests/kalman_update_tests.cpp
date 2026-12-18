@@ -163,8 +163,12 @@ TEST_CASE("A covariance that is not positive definite is detected", "[ekf][kalma
   auto obs = ScalarObservation{};
   obs.jacobian(0) = 1.;
   obs.variance = 0.1;
-  CHECK(ekf::fuse(cov, std::array{ obs }, NO_GATE).status == FusionStatus::NumericalFailure);
-  checkNear(cov, before, 0.);
+  // Whatever the innovation: the gate must not mistake the negative variance for an outlier
+  for (const auto innovation : { 0., 1. }) {
+    obs.innovation = innovation;
+    CHECK(ekf::fuse(cov, std::array{ obs }, 3.).status == FusionStatus::NumericalFailure);
+    checkNear(cov, before, 0.);
+  }
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers,cert-msc32-c,cert-msc51-cpp,bugprone-random-generator-seed)
