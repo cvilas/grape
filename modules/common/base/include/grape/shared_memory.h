@@ -81,7 +81,8 @@ public:
   /// Sizes an empty region this owns, and maps it. A region's size changes only this way, from
   /// zero, so other processes never see a mapped region shrink.
   /// @param size The number of bytes to allocate. Must not be zero.
-  /// @return nothing on success, else an error (also if not owned, or not empty).
+  /// @return nothing on success, else an error (also if not owned, or the object is not empty, even
+  /// if an earlier allocate() sized it and then failed to map it).
   [[nodiscard]] auto allocate(std::size_t size) -> std::expected<void, Error>;
 
   /// Removes the name of a region this owns. The region stays mapped and locked until close(). Once
