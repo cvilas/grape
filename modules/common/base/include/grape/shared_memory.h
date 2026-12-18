@@ -59,13 +59,24 @@ public:
   [[nodiscard]] static auto open(const std::string& name, Access access)
       -> std::expected<SharedMemory, Error>;
 
+  /// Takes an exclusive lock on the region, held until close(). The OS releases it when the process
+  /// exits, however it exits, so it marks a live owner where a flag in the region could not.
+  /// Advisory: it excludes only others that take it. Needs Access::ReadWrite.
+  /// @return true if taken, false if another open region holds it (or on error)
+  /// @note Linux: an open file description lock (fcntl F_OFD_SETLK)
+  [[nodiscard]] auto tryLock() -> bool;
+
+  /// Checks for a lock taken with tryLock() by another open region, without taking it.
+  /// @return true if another open region holds the lock (a lock held by this one does not count)
+  [[nodiscard]] auto isLocked() const -> bool;
+
   /// @return Raw access to shared memory segment
   /// @note Caller is responsible for safe synchronous access from multiple processes/threads.
   /// @note Caller is responsible for respecting access rights. Writing into read-only region will
   /// result in a segfault.
   [[nodiscard]] auto data() const -> std::span<std::byte>;
 
-  /// Unmap the shared memory segment from the caller's process address space.
+  /// Unmap the shared memory segment from the caller's process address space, and release any lock.
   /// @note To use the segment again, call open().
   /// @note Accessing shared memory region (using data()) after close() will result in a segfault.
   /// @note The OS will unmap any open shared memory automatically when the process exits. However,
@@ -81,7 +92,9 @@ public:
 
 private:
   SharedMemory() = default;  //!< call create() or open() instead
+  [[nodiscard]] static auto map(int fd, Access access) -> std::expected<SharedMemory, Error>;
   std::span<std::byte> data_;
+  int fd_{ -1 };  //!< Kept open while mapped: a lock lives as long as its descriptor
 };
 
 //-------------------------------------------------------------------------------------------------
