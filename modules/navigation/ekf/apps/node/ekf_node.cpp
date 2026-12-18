@@ -54,11 +54,6 @@ constexpr auto POLL_INTERVAL = std::chrono::microseconds{ 1000 };
 /// Priority of the polling thread, if the process may use real-time scheduling
 constexpr auto RT_PRIORITY = 20;
 
-/// Missing IMU data longer than this restarts the estimator. The rotation and velocity change over
-/// the gap are lost, and the covariance does not account for them: a filter that has lost track
-/// must say so, rather than report a confident wrong answer.
-constexpr auto MAX_IMU_GAP = ekf::Seconds{ 0.1 };
-
 //-------------------------------------------------------------------------------------------------
 /// Sensor rings the configuration uses. An unused sensor needs neither ring nor driver.
 struct Inputs {
@@ -121,9 +116,8 @@ auto drain(Reader& reader, const Consumer& consume) -> bool {
 /// counters may be read from any thread.
 class Node {
 public:
-  Node(const ekf::Estimator& estimator, Inputs inputs, grape::spmcq::Writer output)
-    : fresh_{ estimator }
-    , estimator_{ estimator }
+  Node(ekf::Estimator estimator, Inputs inputs, grape::spmcq::Writer output)
+    : estimator_{ std::move(estimator) }
     , inputs_{ std::move(inputs) }
     , output_{ std::move(output) } {
   }
@@ -155,31 +149,31 @@ public:
     return lost_.load(std::memory_order_relaxed);
   }
 
-  /// @return Times the estimator restarted after a gap in IMU data
-  [[nodiscard]] auto restarts() const -> std::uint64_t {
-    return restarts_.load(std::memory_order_relaxed);
+  /// @return Gaps in IMU data: from lost frames, or a stalled driver
+  [[nodiscard]] auto imuGaps() const -> std::uint64_t {
+    return imu_gaps_.load(std::memory_order_relaxed);
   }
 
 private:
+  /// The motion over a gap in IMU data is lost, and the covariance does not account for it. The
+  /// estimator carries on: GNSS is rejected until the reset timeout, then the states it observes
+  /// are reset to it. A robot cannot stop to re-align mid-mission.
   void pushImu(const ekf::ImuSample& sample) {
-    // A sample integrates over (time - delta_time, time]: anything before that since the previous
-    // sample is missing
-    if (last_imu_ && ((sample.time - sample.delta_time) - *last_imu_ > MAX_IMU_GAP)) {
-      estimator_ = fresh_;  // a copy: no allocation in the real-time thread
-      restarts_.fetch_add(1, std::memory_order_relaxed);
+    // A sample integrates over (time - delta_time, time]: a whole sample missing is a gap
+    if (last_imu_ && ((sample.time - sample.delta_time) - *last_imu_ > sample.delta_time)) {
+      imu_gaps_.fetch_add(1, std::memory_order_relaxed);
     }
     last_imu_ = sample.time;
     static_cast<void>(estimator_.push(sample));
   }
 
-  ekf::Estimator fresh_;  //!< As created: restarts begin from here
   ekf::Estimator estimator_;
   Inputs inputs_;
   grape::spmcq::Writer output_;
   std::optional<ekf::Timestamp> last_imu_;
   ekf::Timestamp last_published_;
   std::atomic<std::uint64_t> lost_{ 0 };
-  std::atomic<std::uint64_t> restarts_{ 0 };
+  std::atomic<std::uint64_t> imu_gaps_{ 0 };
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -211,10 +205,10 @@ void printEstimate(const ekf::Estimate& est, const Node& node) {
   const auto& pos = est.position;
   const auto& pos_std = est.position_std.coordinates();
   std::println("lat {:.7f} lon {:.7f} alt {:7.2f} m | roll {:6.1f} pitch {:6.1f} heading {:6.1f} "
-               "deg | 1σ horiz {:.2f} m, heading {:.2f} deg | lost {} restarts {}",
+               "deg | 1σ horiz {:.2f} m, heading {:.2f} deg | lost {} IMU gaps {}",
                pos.latitude * DEG, pos.longitude * DEG, pos.altitude, euler.roll * DEG,
                euler.pitch * DEG, euler.yaw * DEG, std::hypot(pos_std(0), pos_std(1)),
-               est.attitude_std.coordinates()(2) * DEG, node.lost(), node.restarts());
+               est.attitude_std.coordinates()(2) * DEG, node.lost(), node.imuGaps());
 }
 
 }  // namespace
@@ -230,7 +224,7 @@ auto main(int argc, const char* argv[]) -> int {
     std::ignore = signal(SIGTERM, onSignal);
 
     const auto config = loadConfig(args.get<std::string>("config"));
-    const auto estimator = ekf::Estimator::create(config);
+    auto estimator = ekf::Estimator::create(config);
     if (!estimator) {
       grape::panic(std::string{ estimator.error().message() });
     }
@@ -252,7 +246,7 @@ auto main(int argc, const char* argv[]) -> int {
       grape::panic(std::string{ output.error().message() });
     }
     auto node =
-        Node{ *estimator,
+        Node{ *std::move(estimator),
               Inputs{
                   .imu = connect<ekf::ImuSample>(),
                   .gnss = connectIf<ekf::GnssSample>(config.gnss.enabled),
@@ -293,8 +287,8 @@ auto main(int argc, const char* argv[]) -> int {
         printEstimate(*estimate, node);
         last_printed = estimate->time;
       } else {
-        std::println("No new estimate: aligning (keep still), or no IMU data | lost {} restarts {}",
-                     node.lost(), node.restarts());
+        std::println("No new estimate: aligning (keep still), or no IMU data | lost {} IMU gaps {}",
+                     node.lost(), node.imuGaps());
       }
     }
     thread.stop();
