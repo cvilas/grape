@@ -21,6 +21,9 @@ class SharedMemory {
 public:
   enum class Access : std::uint8_t { ReadOnly, ReadWrite };
 
+  /// What own() does when no region has the name
+  enum class IfAbsent : std::uint8_t { Fail, Create };
+
   /// Checks for existence of a shared memory region.
   /// @param name Identifying name.
   /// @return true if it exists.
@@ -59,15 +62,35 @@ public:
   [[nodiscard]] static auto open(const std::string& name, Access access)
       -> std::expected<SharedMemory, Error>;
 
-  /// Takes an exclusive lock on the region, held until close(). The OS releases it when the process
-  /// exits, however it exits, so it marks a live owner where a flag in the region could not.
-  /// Advisory: it excludes only others that take it. Needs Access::ReadWrite.
-  /// @return true if taken, false if another open region holds it (or on error)
-  /// @note Linux: an open file description lock (fcntl F_OFD_SETLK)
-  [[nodiscard]] auto tryLock() -> bool;
+  /// Opens the named region for reading and writing, and becomes its owner: takes an exclusive
+  /// lock on it, held until close(). The OS releases the lock when the process exits, however it
+  /// exits, so it marks a live owner where a flag in the region could not.
+  ///
+  /// On success, the name refers to the region, and keeps referring to it while the lock is held:
+  /// owners unlink a name only through unlink(), so only while holding its lock. (The lock is
+  /// advisory: remove(), create() and other processes can still unlink the name.)
+  ///
+  /// @param name Identifying name for the shared memory.
+  /// @param if_absent Fail, or create an empty region, if none has the name.
+  /// @return The region, mapped unless empty (see allocate()); an error if another owner holds it.
+  /// @note Linux: an open file description lock (fcntl F_OFD_SETLK). A child forked without exec
+  /// shares the lock, and holds it after the parent exits.
+  [[nodiscard]] static auto own(const std::string& name, IfAbsent if_absent)
+      -> std::expected<SharedMemory, Error>;
 
-  /// Checks for a lock taken with tryLock() by another open region, without taking it.
-  /// @return true if another open region holds the lock (a lock held by this one does not count)
+  /// Sizes an empty region this owns, and maps it. A region's size changes only this way, from
+  /// zero, so other processes never see a mapped region shrink.
+  /// @param size The number of bytes to allocate. Must not be zero.
+  /// @return nothing on success, else an error (also if not owned, or not empty).
+  [[nodiscard]] auto allocate(std::size_t size) -> std::expected<void, Error>;
+
+  /// Removes the name of a region this owns. The region stays mapped and locked until close(). Once
+  /// done, the next owner of the name gets another region.
+  /// @return nothing on success, else an error (also if not owned, or already unlinked).
+  [[nodiscard]] auto unlink() -> std::expected<void, Error>;
+
+  /// Checks for an owner (see own()) other than this region, without becoming one.
+  /// @return true if another open region owns it (this region's own lock does not count)
   [[nodiscard]] auto isLocked() const -> bool;
 
   /// @return Raw access to shared memory segment
@@ -91,10 +114,11 @@ public:
   auto operator=(SharedMemory&& other) noexcept -> SharedMemory&;
 
 private:
-  SharedMemory() = default;  //!< call create() or open() instead
+  SharedMemory() = default;  //!< call create(), open() or own() instead
   [[nodiscard]] static auto map(int fd, Access access) -> std::expected<SharedMemory, Error>;
   std::span<std::byte> data_;
-  int fd_{ -1 };  //!< Kept open while mapped: a lock lives as long as its descriptor
+  int fd_{ -1 };       //!< Kept open while mapped: a lock lives as long as its descriptor
+  std::string owned_;  //!< The name, while this owns it and it is not unlinked; else empty
 };
 
 //-------------------------------------------------------------------------------------------------
