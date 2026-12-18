@@ -14,6 +14,9 @@
 #include <utility>
 #include <vector>
 
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -325,6 +328,112 @@ TEST_CASE("A writer with another configuration retires the ring", "[spmcq]") {
   writer = Writer::create(name, Config{ .frame_length = 16U, .num_frames = 4U }, tag);
   REQUIRE(writer);
   REQUIRE(new_reader->isRetired());
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("A ring whose creator died before sizing it is taken over", "[spmcq]") {
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
+  // What a creator killed between creating and sizing the shared memory leaves
+  const auto fd = ::shm_open(std::format("/{}", name).c_str(), O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
+  REQUIRE(fd >= 0);
+  ::close(fd);
+  REQUIRE_FALSE(Reader::connect(name));
+
+  auto writer = Writer::create(name, Config{ .frame_length = 8U, .num_frames = 4U });
+  REQUIRE(writer);
+  writeValue(*writer, 1U);
+  auto reader = Reader::connect(name);
+  REQUIRE(reader);
+  REQUIRE(readValue(*reader, Reader::Policy::Next) == std::pair{ Reader::Status::Ok, 1UL });
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("A ring whose creator died before it was ready is replaced", "[spmcq]") {
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
+  // What a creator killed while writing the control block leaves: sized, never marked ready
+  static constexpr auto SIZE = 4096;
+  const auto fd = ::shm_open(std::format("/{}", name).c_str(), O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
+  REQUIRE(fd >= 0);
+  REQUIRE(::ftruncate(fd, SIZE) == 0);
+  ::close(fd);
+  REQUIRE_FALSE(Reader::connect(name));
+
+  auto writer = Writer::create(name, Config{ .frame_length = 8U, .num_frames = 4U });
+  REQUIRE(writer);
+  writeValue(*writer, 1U);
+  auto reader = Reader::connect(name);
+  REQUIRE(reader);
+  REQUIRE(readValue(*reader, Reader::Policy::Next) == std::pair{ Reader::Status::Ok, 1UL });
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Removing a ring retires it for its readers", "[spmcq]") {
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
+  auto writer = Writer::create(name, Config{ .frame_length = 8U, .num_frames = 4U });
+  REQUIRE(writer);
+  const auto reader = Reader::connect(name);
+  REQUIRE(reader);
+  writer = std::unexpected{ grape::Error{ "exited" } };
+
+  REQUIRE(Writer::remove(name));
+  REQUIRE(reader->isRetired());
+  REQUIRE_FALSE(Writer::remove(name));  // already gone
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Racing writers and removals never leave two writers", "[spmcq]") {
+  // Threads create, replace (two configurations) and remove one ring as fast as they can. At any
+  // time at most one writer may be alive, and the name must refer to its ring: a reader connecting
+  // by name reads what it wrote. Locks are per open file description, so threads of one process
+  // contend as processes would.
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
+  static constexpr auto NUM_THREADS = 8;
+  static constexpr auto ITERATIONS = 400;
+  static constexpr auto REMOVE_EVERY = 4;
+  auto live = std::atomic_int{ 0 };
+  auto two_writers = std::atomic_int{ 0 };
+  auto lost_name = std::atomic_int{ 0 };
+  auto created = std::atomic_int{ 0 };
+  {
+    auto threads = std::vector<std::jthread>{};
+    for (auto thread = 0; thread < NUM_THREADS; ++thread) {
+      threads.emplace_back([&, thread] {
+        const auto frame_length = (thread % 2 == 0) ? 8UZ : 16UZ;
+        const auto config = Config{ .frame_length = frame_length, .num_frames = 4U };
+        for (auto i = 0; i < ITERATIONS; ++i) {
+          if (i % REMOVE_EVERY == REMOVE_EVERY - 1) {
+            std::ignore = Writer::remove(name);
+            continue;
+          }
+          auto writer = Writer::create(name, config);
+          if (not writer) {
+            continue;  // another writer, or a removal, holds it
+          }
+          created.fetch_add(1);
+          if (live.fetch_add(1) != 0) {
+            two_writers.fetch_add(1);
+          }
+          const auto token = (static_cast<std::uint64_t>(thread) * ITERATIONS) +
+                             static_cast<std::uint64_t>(i) + 1U;
+          writeValue(*writer, token);
+          auto reader = Reader::connect(name);
+          if (not reader or (reader->config().frame_length != frame_length) or
+              (readValue(*reader, Reader::Policy::Latest) !=
+               std::pair{ Reader::Status::Ok, token })) {
+            lost_name.fetch_add(1);
+          }
+          live.fetch_sub(1);  // before the writer goes, at the end of the scope
+        }
+      });
+    }
+  }
+  CHECK(created.load() > NUM_THREADS);
+  CHECK(two_writers.load() == 0);
+  CHECK(lost_name.load() == 0);
 }
 
 //-------------------------------------------------------------------------------------------------
