@@ -66,6 +66,31 @@ auto isCompatible(std::span<const std::byte> shm, const grape::spmcq::Config& co
 }
 
 //-------------------------------------------------------------------------------------------------
+/// Magic of the layout before the owner lock, at the same offset. Its writers take no lock, so the
+/// lock cannot tell whether one is alive: such a ring is never replaced or removed here.
+constexpr auto LEGACY_MAGIC = std::uint64_t{ 0x00465542434D5053U };  //!< "SPMCBUF\0"
+constexpr auto LEGACY_MAGIC_OFFSET = 40UZ;
+
+//-------------------------------------------------------------------------------------------------
+auto isLegacy(std::span<const std::byte> shm) -> bool {
+  if (shm.size_bytes() < offsetof(Control, magic) + sizeof(Control::magic)) {
+    return false;
+  }
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  const auto* ctrl = reinterpret_cast<const Control*>(shm.data());
+  return ctrl->magic == LEGACY_MAGIC;
+}
+
+//-------------------------------------------------------------------------------------------------
+auto legacyError(const std::string& shm_name) -> grape::Error {
+  return grape::Error{
+    std::format("'{}' is from an older spmcq, whose writer takes no lock and may be alive. "
+                "Once it has exited, delete /dev/shm{}",
+                shm_name, shm_name),
+  };
+}
+
+//-------------------------------------------------------------------------------------------------
 /// Writes the control block and metadata of a new, zero-filled ring, then marks it ready for
 /// readers: magic stays zero until then.
 void initialise(std::span<std::byte> shm, const grape::spmcq::Config& config,
@@ -91,7 +116,8 @@ void retire(std::span<std::byte> shm) {
   }
 }
 
-static_assert(offsetof(Control, write_count) == 0U);  // ensure alignment for atomic_ref
+static_assert(offsetof(Control, write_count) == 0U);             // ensure alignment for atomic_ref
+static_assert(offsetof(Control, magic) == LEGACY_MAGIC_OFFSET);  // see isLegacy()
 static_assert(std::is_trivially_copyable_v<Control>);
 static_assert(std::atomic_ref<std::uint64_t>::is_always_lock_free);
 
@@ -137,6 +163,8 @@ auto Writer::create(std::string_view name, const Config& config,
         return std::unexpected{ allocated.error() };
       }
       initialise(owned->data(), config, metadata, frames_offset);
+    } else if (isLegacy(owned->data())) {
+      return std::unexpected{ legacyError(shm_name) };
     } else if (not isCompatible(owned->data(), config, metadata, frames_offset)) {
       // Readers still mapping it learn from the flag that it is replaced. One that its creator died
       // initialising has no readers: they refuse a ring until it is ready.
@@ -164,6 +192,9 @@ auto Writer::remove(std::string_view name) -> std::expected<void, Error> {
   auto owned = SharedMemory::own(shm_name, SharedMemory::IfAbsent::Fail);
   if (not owned) {
     return std::unexpected{ Error{ std::format("'{}': {}", shm_name, owned.error().message()) } };
+  }
+  if (isLegacy(owned->data())) {
+    return std::unexpected{ legacyError(shm_name) };
   }
   retire(owned->data());
   return owned->unlink();

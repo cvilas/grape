@@ -22,6 +22,7 @@
 
 #include "catch2/catch_test_macros.hpp"
 #include "grape/realtime/spmcq.h"
+#include "grape/utils/scope_guard.h"
 #include "grape/wall_clock.h"
 
 namespace {
@@ -366,6 +367,27 @@ TEST_CASE("A ring whose creator died before it was ready is replaced", "[spmcq]"
   auto reader = Reader::connect(name);
   REQUIRE(reader);
   REQUIRE(readValue(*reader, Reader::Policy::Next) == std::pair{ Reader::Status::Ok, 1UL });
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("A ring made by the older spmcq is neither replaced nor removed", "[spmcq]") {
+  // Its writer takes no lock, so it may be alive although the ring is not locked. Replacing the
+  // ring would leave two writers, and that writer's destructor would then unlink the replacement.
+  const auto shm_name = std::format("/{}", uniqueName());
+  const auto fd = ::shm_open(shm_name.c_str(), O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
+  REQUIRE(fd >= 0);
+  const auto unlink = grape::ScopeGuard{ [&shm_name] { ::shm_unlink(shm_name.c_str()); } };
+  static constexpr auto SIZE = 4096;
+  static constexpr auto MAGIC_OFFSET = 40;
+  static constexpr auto LEGACY_MAGIC = std::uint64_t{ 0x00465542434D5053U };  // "SPMCBUF\0"
+  REQUIRE(::ftruncate(fd, SIZE) == 0);
+  REQUIRE(::pwrite(fd, &LEGACY_MAGIC, sizeof(LEGACY_MAGIC), MAGIC_OFFSET) ==
+          static_cast<ssize_t>(sizeof(LEGACY_MAGIC)));
+  ::close(fd);
+
+  REQUIRE_FALSE(Writer::create(shm_name, Config{ .frame_length = 8U, .num_frames = 4U }));
+  REQUIRE_FALSE(Writer::remove(shm_name));
+  REQUIRE(Reader::exists(shm_name));
 }
 
 //-------------------------------------------------------------------------------------------------
