@@ -161,8 +161,8 @@ private:
                     const StateMask& mask, AidStatus& aid) -> bool;
   void applyCorrection(const StateVector& correction);
   void resetBlock(StateBlock block, double variance);
-  void resetHorizontal(const GnssSample& sample, double position_variance,
-                       double velocity_variance);
+  void resetHorizontalPosition(const GnssSample& sample, double variance);
+  void resetVelocity(const GnssSample& sample, double variance);
   /// Turns the attitude, and the Earth field with it, about down by `angle` (rad)
   void turnHeading(double angle);
   /// Resets the altitude to agree with an observation from the source `to`, and shifts the other
