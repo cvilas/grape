@@ -23,8 +23,13 @@
 //=================================================================================================
 /// Single-producer multi-consumer lock-free ring buffer over shared memory.
 ///
-/// - The Writer creates and owns the ring buffer; destroying the Writer destroys the buffer.
-/// - Only a single Writer is allowed at a time. create() fails if a Writer already exists.
+/// - The ring buffer outlives its Writer, so that Readers survive a Writer restart. A Writer
+///   created with the name, configuration and metadata of an existing ring continues it, and its
+///   Readers read on as if nothing happened, whether the last Writer exited or crashed. A Writer
+///   with a different configuration or metadata replaces the ring; Readers of the old one see
+///   Reader::isRetired() and must reconnect. Writer::remove() deletes a ring.
+/// - Only a single Writer is allowed at a time. create() fails while another Writer is alive. Which
+///   Writer is alive is an OS lock on the ring, which the OS releases however the Writer exits.
 /// - The Writer always succeeds and are not blocked by slow Readers. When the buffer is full, it
 ///   wraps around to continue writing from the beginning of the ring buffer.
 /// - Multiple independent Readers are supported, each tracking their own read position.
@@ -48,7 +53,8 @@ struct Config {
 ///
 class Writer {
 public:
-  /// Creates ring buffer and returns buffer writer. Method fails if a writer already exists
+  /// Creates the ring buffer, or continues an existing one left by a writer that has exited. Fails
+  /// if another writer is alive.
   /// @param name A uniquely identifying name for the ring buffer
   /// @param config Buffer configuration parameters
   /// @param metadata (Optional) Static user-defined data shared with readers (e.g. a schema for
@@ -57,6 +63,12 @@ public:
   [[nodiscard]] static auto create(std::string_view name, const Config& config,
                                    std::span<const std::byte> metadata = {})
       -> std::expected<Writer, Error>;
+
+  /// Deletes a ring buffer, unless a writer is alive. Readers still connected keep reading what it
+  /// held; new readers cannot connect.
+  /// @param name Identifying name of the buffer
+  /// @return nothing if removed, else an error
+  [[nodiscard]] static auto remove(std::string_view name) -> std::expected<void, Error>;
 
   /// Write a frame in-place.
   ///
@@ -78,10 +90,9 @@ public:
 
 private:
   struct Impl;
-  explicit Writer(std::string name, std::unique_ptr<Impl> impl, const Config& config,
+  explicit Writer(std::unique_ptr<Impl> impl, const Config& config,
                   std::span<std::byte> frames GRAPE_LIFETIMEBOUND,
                   std::uint64_t* write_count_ptr GRAPE_LIFETIMEBOUND);
-  std::string name_;
   std::unique_ptr<Impl> impl_;
   Config config_;
   std::span<std::byte> frames_;
@@ -122,6 +133,15 @@ public:
   /// @return static user data associated with the buffer
   [[nodiscard]] auto metadata() const -> std::span<const std::byte>;
 
+  /// @return true if a writer is alive on this ring. False once it exits, however it exits; a
+  /// writer that restarts with the same configuration continues the ring, and this reader with it.
+  /// @note Makes a system call: keep it out of real-time loops.
+  [[nodiscard]] auto hasWriter() const -> bool;
+
+  /// @return true if a writer with a different configuration or metadata has replaced this ring.
+  /// It will receive no more frames: connect() again to read the new one.
+  [[nodiscard]] auto isRetired() const -> bool;
+
   /// Attempt to read the next unread frame in-place.
   ///
   /// If the writer has lapped this reader, the reader drops frames and fast-forwards to latest
@@ -149,12 +169,14 @@ private:
   explicit Reader(std::unique_ptr<Impl> impl, const Config& config,
                   std::span<const std::byte> metadata GRAPE_LIFETIMEBOUND,
                   std::span<const std::byte> frames GRAPE_LIFETIMEBOUND,
-                  const std::uint64_t* write_count_ptr GRAPE_LIFETIMEBOUND);
+                  const std::uint64_t* write_count_ptr GRAPE_LIFETIMEBOUND,
+                  const std::uint64_t* retired_ptr GRAPE_LIFETIMEBOUND);
   std::unique_ptr<Impl> impl_;
   Config config_;
   std::span<const std::byte> metadata_;
   std::span<const std::byte> frames_;
   const std::uint64_t* write_count_ptr_{};
+  const std::uint64_t* retired_ptr_{};
   std::uint64_t read_count_{};
 };
 

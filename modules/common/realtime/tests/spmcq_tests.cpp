@@ -5,10 +5,17 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <csignal>
 #include <cstring>
+#include <expected>
 #include <format>
 #include <thread>
+#include <tuple>
+#include <utility>
 #include <vector>
+
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "catch2/catch_test_macros.hpp"
 #include "grape/realtime/spmcq.h"
@@ -24,6 +31,21 @@ using grape::spmcq::Writer;
 auto uniqueName() -> std::string {
   return std::format("spmcq_test_{}", grape::WallClock::now().time_since_epoch().count());
 }
+
+//-------------------------------------------------------------------------------------------------
+/// A unique ring name. Rings outlive their writers, so the ring is removed when this goes out of
+/// scope; declare it before the writers that use it.
+struct TestRing {
+  std::string name = uniqueName();
+  TestRing() = default;
+  ~TestRing() {
+    std::ignore = Writer::remove(name);
+  }
+  TestRing(const TestRing&) = delete;
+  TestRing(TestRing&&) = delete;
+  auto operator=(const TestRing&) -> TestRing& = delete;
+  auto operator=(TestRing&&) -> TestRing& = delete;
+};
 
 //-------------------------------------------------------------------------------------------------
 // Helpers to write/read a uint64_t value via the visitor interface.
@@ -56,7 +78,8 @@ TEST_CASE("Invalid config returns error", "[spmcq]") {
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Read from empty buffer returns Empty", "[spmcq]") {
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   auto maybe_writer = Writer::create(name, Config{ .frame_length = 8U, .num_frames = 4U });
   REQUIRE(maybe_writer);
   auto maybe_reader = Reader::connect(name);
@@ -69,7 +92,8 @@ TEST_CASE("Read from empty buffer returns Empty", "[spmcq]") {
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Single write and read round-trips data", "[spmcq]") {
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   auto maybe_writer = Writer::create(name, Config{ .frame_length = 8U, .num_frames = 4U });
   REQUIRE(maybe_writer);
   auto& writer = maybe_writer.value();
@@ -87,7 +111,8 @@ TEST_CASE("Single write and read round-trips data", "[spmcq]") {
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Reads are in FIFO order", "[spmcq]") {
   static constexpr auto NUM_FRAMES = 8UZ;
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   auto maybe_writer = Writer::create(name, Config{ .frame_length = 8U, .num_frames = NUM_FRAMES });
   REQUIRE(maybe_writer);
   auto& writer = maybe_writer.value();
@@ -113,7 +138,8 @@ TEST_CASE("Reads are in FIFO order", "[spmcq]") {
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Write to full buffer never fails (ring semantics)", "[spmcq]") {
   static constexpr auto CAPACITY = 4UZ;
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   auto maybe_writer = Writer::create(name, Config{ .frame_length = 8U, .num_frames = CAPACITY });
   REQUIRE(maybe_writer);
   auto& writer = maybe_writer.value();
@@ -127,7 +153,8 @@ TEST_CASE("Write to full buffer never fails (ring semantics)", "[spmcq]") {
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Writer lapping reader returns Dropped", "[spmcq]") {
   static constexpr auto CAPACITY = 4UZ;
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   auto maybe_writer = Writer::create(name, Config{ .frame_length = 8U, .num_frames = CAPACITY });
   REQUIRE(maybe_writer);
   auto& writer = maybe_writer.value();
@@ -147,7 +174,8 @@ TEST_CASE("Writer lapping reader returns Dropped", "[spmcq]") {
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("After Dropped, reader is at write_count and reports Empty", "[spmcq]") {
   static constexpr auto CAPACITY = 4UZ;
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   auto maybe_writer = Writer::create(name, Config{ .frame_length = 8U, .num_frames = CAPACITY });
   REQUIRE(maybe_writer);
   auto& writer = maybe_writer.value();
@@ -174,13 +202,20 @@ TEST_CASE("After Dropped, reader is at write_count and reports Empty", "[spmcq]"
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Only one writer allowed at a time", "[spmcq]") {
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   auto maybe_writer = Writer::create(name, Config{ .frame_length = 8U, .num_frames = 4U });
   REQUIRE(maybe_writer);
 
   // Second writer with the same name must fail.
   const auto maybe_dup = Writer::create(name, Config{ .frame_length = 8U, .num_frames = 4U });
   REQUIRE_FALSE(maybe_dup);
+
+  // Even with another configuration: it may not replace a live writer's ring
+  REQUIRE_FALSE(Writer::create(name, Config{ .frame_length = 16U, .num_frames = 4U }));
+  const auto reader = Reader::connect(name);
+  REQUIRE(reader);
+  REQUIRE_FALSE(reader->isRetired());
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -190,20 +225,112 @@ TEST_CASE("Connect to non-existent buffer returns error", "[spmcq]") {
 }
 
 //-------------------------------------------------------------------------------------------------
-TEST_CASE("exists() reflects writer lifecycle", "[spmcq]") {
-  const auto name = uniqueName();
+TEST_CASE("A ring outlives its writer until removed", "[spmcq]") {
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   REQUIRE_FALSE(Reader::exists(name));
   {
     auto maybe_writer = Writer::create(name, Config{ .frame_length = 8U, .num_frames = 4U });
     REQUIRE(maybe_writer);
     REQUIRE(Reader::exists(name));
-  }  // Writer destructor removes SHM
+    REQUIRE_FALSE(Writer::remove(name));  // not while its writer is alive
+  }
+  REQUIRE(Reader::exists(name));
+  REQUIRE(Writer::remove(name));
   REQUIRE_FALSE(Reader::exists(name));
 }
 
 //-------------------------------------------------------------------------------------------------
+TEST_CASE("Readers read on through a writer restart", "[spmcq]") {
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
+  const auto config = Config{ .frame_length = 8U, .num_frames = 4U };
+  auto writer = Writer::create(name, config);
+  REQUIRE(writer);
+  auto reader = Reader::connect(name);
+  REQUIRE(reader);
+  REQUIRE(reader->hasWriter());
+
+  writeValue(*writer, 1U);
+  writeValue(*writer, 2U);
+  REQUIRE(readValue(*reader, Reader::Policy::Next) == std::pair{ Reader::Status::Ok, 1UL });
+  writer = std::unexpected{ grape::Error{ "exited" } };  // the writer goes
+  REQUIRE_FALSE(reader->hasWriter());
+  // What it wrote is still there
+  REQUIRE(readValue(*reader, Reader::Policy::Next) == std::pair{ Reader::Status::Ok, 2UL });
+  REQUIRE(readValue(*reader, Reader::Policy::Next).first == Reader::Status::Empty);
+
+  // A new writer continues the same ring
+  writer = Writer::create(name, config);
+  REQUIRE(writer);
+  REQUIRE(reader->hasWriter());
+  writeValue(*writer, 3U);
+  REQUIRE(readValue(*reader, Reader::Policy::Next) == std::pair{ Reader::Status::Ok, 3UL });
+  REQUIRE_FALSE(reader->isRetired());
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("A writer that crashed is replaced, and readers read on", "[spmcq]") {
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
+  const auto config = Config{ .frame_length = 8U, .num_frames = 4U };
+
+  // The writer is killed in a child process: no destructor runs
+  const auto child = ::fork();
+  REQUIRE(child >= 0);
+  if (child == 0) {
+    auto writer = Writer::create(name, config);
+    if (writer) {
+      writeValue(*writer, 1U);
+    }
+    std::ignore = ::raise(SIGKILL);
+  }
+  auto status = 0;
+  REQUIRE(::waitpid(child, &status, 0) == child);
+  REQUIRE(WIFSIGNALED(status));
+
+  auto reader = Reader::connect(name);
+  REQUIRE(reader);
+  REQUIRE_FALSE(reader->hasWriter());
+  REQUIRE(readValue(*reader, Reader::Policy::Next) == std::pair{ Reader::Status::Ok, 1UL });
+
+  auto writer = Writer::create(name, config);
+  REQUIRE(writer);
+  writeValue(*writer, 2U);
+  REQUIRE(readValue(*reader, Reader::Policy::Next) == std::pair{ Reader::Status::Ok, 2UL });
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("A writer with another configuration retires the ring", "[spmcq]") {
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
+  auto writer = Writer::create(name, Config{ .frame_length = 8U, .num_frames = 4U });
+  REQUIRE(writer);
+  const auto old_reader = Reader::connect(name);
+  REQUIRE(old_reader);
+  writer = std::unexpected{ grape::Error{ "exited" } };
+
+  // Frames of another size: readers of the old ring could not interpret them
+  writer = Writer::create(name, Config{ .frame_length = 16U, .num_frames = 4U });
+  REQUIRE(writer);
+  REQUIRE(old_reader->isRetired());
+  const auto new_reader = Reader::connect(name);
+  REQUIRE(new_reader);
+  REQUIRE(new_reader->config().frame_length == 16U);
+  REQUIRE_FALSE(new_reader->isRetired());
+
+  // So does other metadata
+  writer = std::unexpected{ grape::Error{ "exited" } };
+  const auto tag = std::array{ std::byte{ 1 } };
+  writer = Writer::create(name, Config{ .frame_length = 16U, .num_frames = 4U }, tag);
+  REQUIRE(writer);
+  REQUIRE(new_reader->isRetired());
+}
+
+//-------------------------------------------------------------------------------------------------
 TEST_CASE("Reader config matches writer config", "[spmcq]") {
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   static constexpr auto CFG = Config{ .frame_length = 16U, .num_frames = 7U };
   auto maybe_writer = Writer::create(name, CFG);
   REQUIRE(maybe_writer);
@@ -218,7 +345,8 @@ TEST_CASE("Reader config matches writer config", "[spmcq]") {
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Multiple readers independently track their own read position", "[spmcq]") {
   static constexpr auto NUM_FRAMES = 4UZ;
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   auto maybe_writer = Writer::create(name, Config{ .frame_length = 8U, .num_frames = NUM_FRAMES });
   REQUIRE(maybe_writer);
   auto& writer = maybe_writer.value();
@@ -256,7 +384,8 @@ TEST_CASE("Multiple readers independently track their own read position", "[spmc
 TEST_CASE("Concurrent writer and reader", "[spmcq]") {
   static constexpr auto NUM_WRITES = 1000UZ;
   static constexpr auto CAPACITY = NUM_WRITES + 1UZ;  // large enough to avoid lapping
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   auto maybe_writer = Writer::create(name, Config{ .frame_length = 8U, .num_frames = CAPACITY });
   REQUIRE(maybe_writer);
   auto maybe_reader = Reader::connect(name);
@@ -296,7 +425,8 @@ TEST_CASE("Readers never observe torn frames as Ok", "[spmcq][.stress]") {
   static constexpr auto NUM_WRITES = 2'000'000UZ;
   static constexpr auto NUM_READERS = 3UZ;
 
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   auto maybe_writer =
       Writer::create(name, Config{ .frame_length = FRAME_LENGTH, .num_frames = NUM_FRAMES });
   REQUIRE(maybe_writer);
@@ -349,7 +479,8 @@ TEST_CASE("Readers never observe torn frames as Ok", "[spmcq][.stress]") {
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Writer does not advance if write function returns false", "[spmcq]") {
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   auto maybe_writer = Writer::create(name, Config{ .frame_length = 8U, .num_frames = 4U });
   REQUIRE(maybe_writer);
   auto& writer = maybe_writer.value();
@@ -368,7 +499,8 @@ TEST_CASE("Writer does not advance if write function returns false", "[spmcq]") 
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Reader does not advance if read function returns false", "[spmcq]") {
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   auto maybe_writer = Writer::create(name, Config{ .frame_length = 8U, .num_frames = 4U });
   REQUIRE(maybe_writer);
   auto& writer = maybe_writer.value();
@@ -393,7 +525,8 @@ TEST_CASE("Reader does not advance if read function returns false", "[spmcq]") {
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Reader policy Latest skips to latest frame", "[spmcq]") {
   static constexpr auto NUM_FRAMES = 4UZ;
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   auto maybe_writer = Writer::create(name, Config{ .frame_length = 8U, .num_frames = NUM_FRAMES });
   REQUIRE(maybe_writer);
   auto& writer = maybe_writer.value();
@@ -417,7 +550,8 @@ TEST_CASE("Reader policy Latest skips to latest frame", "[spmcq]") {
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Zero metadata bytes: reader metadata is empty", "[spmcq]") {
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   auto maybe_writer = Writer::create(name, Config{ .frame_length = 8U, .num_frames = 4U });
   REQUIRE(maybe_writer);
   auto maybe_reader = Reader::connect(name);
@@ -428,7 +562,8 @@ TEST_CASE("Zero metadata bytes: reader metadata is empty", "[spmcq]") {
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Non-empty metadata is accessible to reader", "[spmcq]") {
-  const auto name = uniqueName();
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
   static constexpr std::array<std::byte, 5U> META{
     std::byte{ 0x01 }, std::byte{ 0x02 }, std::byte{ 0x03 }, std::byte{ 0x04 }, std::byte{ 0x05 },
   };
