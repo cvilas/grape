@@ -227,6 +227,15 @@ first, then the IMU ring, so that aiding samples are buffered before the IMU sam
 fusion horizon past them; then it writes the estimate, if it advanced, to `ekf_estimate`. Its main
 thread reads that ring like any other consumer, and prints a status line every second.
 
+**Drivers may restart.** A ring outlives its writer. A driver that restarts with the same format
+continues its ring, and the node reads on: it sees a gap in IMU data, handled as below. Once a
+second, the main thread reports the rings with no writer (`Reader::hasWriter()`), naming the
+drivers that are not running. A ring that a driver replaces with another format, or removes, is
+retired (`Reader::isRetired()`): the main thread connects to its successor and swaps it in. The
+swap is a read-copy-update, as the real-time thread must not block (`realtime::Thread` runs it
+`[[clang::nonblocking]]`): that thread only loads the active reader and counts its polls, and the
+main thread frees the retired reader once a poll has ended after the swap.
+
 **IMU data should not be skipped**: the filter integrates every increment. The node reads with
 `Policy::Next`, and counts a gap when an IMU sample does not start where the previous one ended (a
 lapped reader, or a stalled driver). The motion over a gap is lost, and the covariance does not
@@ -236,9 +245,8 @@ last fusion, and the states GNSS observes are then reset to it. After a 4 s gap 
 heading error and 40 m of position error are gone within a second of the timeout (the test "GNSS
 corrects the estimate after a gap in IMU data"). Lost frames on other rings are harmless.
 
-**Limitations.** A driver that restarts creates a new ring, which a running node does not see:
-restart the node after it. Recording the rings to a file, and replaying them into an `Estimator`
-offline, would give repeatable runs on real data for tuning; it is not written yet.
+**Limitations.** Recording the rings to a file, and replaying them into an `Estimator` offline,
+would give repeatable runs on real data for tuning; it is not written yet.
 
 **Drivers as threads in one process** need no rings: a `grape::realtime::MPSCQueue` of
 `std::variant<ImuSample, GnssSample, ...>`, popped by the estimator thread and `std::visit`ed into

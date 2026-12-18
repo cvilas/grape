@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <format>
+#include <memory>
 #include <numbers>
 #include <optional>
 #include <print>
@@ -33,6 +34,10 @@
 // the estimator in a real-time thread, and writes each new estimate to the estimate ring, which
 // any number of processes can read. Drivers own the sensor rings; the node waits for them.
 // grape_ekf_sim stands in for the drivers.
+//
+// A ring outlives its driver. A driver that restarts continues its ring, and the node reads on. One
+// that replaces its ring, or removes it, retires the old one: the node connects to the new one.
+// Every second, the node reports the rings whose driver is not running.
 //=================================================================================================
 
 namespace {
@@ -56,7 +61,7 @@ constexpr auto RT_PRIORITY = 20;
 
 //-------------------------------------------------------------------------------------------------
 /// Sensor rings the configuration uses. An unused sensor needs neither ring nor driver.
-struct Inputs {
+struct Readers {
   Reader imu;
   std::optional<Reader> gnss;
   std::optional<Reader> gnss_heading;
@@ -65,24 +70,35 @@ struct Inputs {
 };
 
 //-------------------------------------------------------------------------------------------------
-/// Connects to the ring for frame type T, waiting for its writer. A writer creates its ring before
-/// it initialises it, so a ring that exists may not be ready: retry until it connects. A ring of
-/// another format is a build mismatch, not a race, and ends the node.
+/// Connects to the ring for frame type T. A ring of another format is a build mismatch, not a race,
+/// and ends the node.
+/// @return The reader, or std::nullopt if the ring is not there, not ready (its writer is starting)
+/// or retired
+template <rings::Frame T>
+auto tryConnect() -> std::optional<Reader> {
+  auto reader = Reader::connect(rings::Ring<T>::NAME);
+  if (!reader) {
+    return std::nullopt;
+  }
+  auto checked = rings::checkFormat<T>(*std::move(reader));
+  if (!checked) {
+    grape::panic(std::string{ checked.error().message() });
+  }
+  return std::move(checked).value();
+}
+
+//-------------------------------------------------------------------------------------------------
+/// Connects to the ring for frame type T, retrying until it is there and ready
 /// @return The reader, or std::nullopt if asked to exit while waiting
 template <rings::Frame T>
 auto waitForReader() -> std::optional<Reader> {
   static constexpr auto RETRY_PERIOD = std::chrono::milliseconds{ 100 };
-  const auto name = rings::Ring<T>::NAME;
   for (auto waiting = false; !s_exit.test(); waiting = true) {
-    if (auto reader = Reader::connect(name)) {
-      auto checked = rings::checkFormat<T>(*std::move(reader));
-      if (!checked) {
-        grape::panic(std::string{ checked.error().message() });
-      }
-      return std::move(checked).value();
+    if (auto reader = tryConnect<T>()) {
+      return reader;
     }
     if (!waiting) {
-      std::println("Waiting for ring '{}'..", name);
+      std::println("Waiting for ring '{}'..", rings::Ring<T>::NAME);
     }
     std::this_thread::sleep_for(RETRY_PERIOD);
   }
@@ -94,6 +110,67 @@ template <rings::Frame T>
 auto waitForReaderIf(bool used) -> std::optional<Reader> {
   return used ? waitForReader<T>() : std::nullopt;
 }
+
+//=================================================================================================
+/// A sensor ring that the real-time thread reads, and that the main thread replaces once it is
+/// retired. Neither thread waits for the other (a read-copy-update): the real-time thread only
+/// loads the active reader, and counts its polls. The main thread connects to the successor,
+/// makes it the active reader, and frees the retired one once a poll has ended after the swap.
+///
+/// Why that is enough: the swap, and the count the main thread reads after it, are sequentially
+/// consistent with the real-time thread's load and count. A poll that loaded the retired reader
+/// ended either before that count was read, or after, counting past it; every poll after it loads
+/// the successor.
+template <rings::Frame T>
+class Input {
+public:
+  /// @param reader The ring's reader, or std::nullopt if the sensor is not used
+  explicit Input(std::optional<Reader> reader)
+    : current_{ reader ? std::make_unique<Reader>(*std::move(reader)) : nullptr }
+    , active_{ current_.get() } {
+  }
+
+  /// For the real-time thread
+  /// @return The reader, or nullptr if the sensor is not used
+  [[nodiscard]] auto reader() const -> Reader* {
+    return active_.load(std::memory_order_seq_cst);
+  }
+
+  /// For the main thread: makes system calls, and allocates. Replaces a retired ring with its
+  /// successor, once that is ready, and frees a reader it replaced before.
+  /// @param polls The real-time thread's count of polls ended
+  /// @return false if the sensor is used and no driver writes to its ring
+  auto supervise(const std::atomic<std::uint64_t>& polls) -> bool {
+    if (replaced_ && (polls.load(std::memory_order_seq_cst) > replaced_at_)) {
+      replaced_.reset();
+    }
+    if (!current_) {
+      return true;
+    }
+    // Reading current_ while the real-time thread does is safe: it changes only its read position
+    if (!replaced_ && current_->isRetired()) {
+      if (auto successor = tryConnect<T>()) {
+        replaced_ = std::exchange(current_, std::make_unique<Reader>(*std::move(successor)));
+        active_.store(current_.get(), std::memory_order_seq_cst);
+        replaced_at_ = polls.load(std::memory_order_seq_cst);
+        std::println("Connected to the new ring '{}'", rings::Ring<T>::NAME);
+      }
+    }
+    return current_->hasWriter();
+  }
+
+  Input(const Input&) = delete;
+  Input(Input&&) = delete;
+  auto operator=(const Input&) -> Input& = delete;
+  auto operator=(Input&&) -> Input& = delete;
+  ~Input() = default;
+
+private:
+  std::unique_ptr<Reader> current_;   //!< Main thread: the newest reader
+  std::unique_ptr<Reader> replaced_;  //!< Main thread: retired, possibly still being read
+  std::uint64_t replaced_at_{};       //!< Polls ended when replaced_ was swapped out
+  std::atomic<Reader*> active_;       //!< What the real-time thread reads
+};
 
 //-------------------------------------------------------------------------------------------------
 /// Feeds every unread frame of a ring to consume()
@@ -109,14 +186,25 @@ auto drain(Reader& reader, const Consumer& consume) -> bool {
   }
 }
 
+//-------------------------------------------------------------------------------------------------
+template <rings::Frame T, typename Consumer>
+auto drain(const Input<T>& input, const Consumer& consume) -> bool {
+  auto* const reader = input.reader();
+  return (reader != nullptr) && drain<T>(*reader, consume);
+}
+
 //=================================================================================================
-/// The estimator between its input and output rings. poll() runs in the real-time thread; the
-/// counters may be read from any thread.
+/// The estimator between its input and output rings. poll() runs in the real-time thread, and
+/// supervise() in one other; the counters may be read from any thread.
 class Node {
 public:
-  Node(ekf::Estimator estimator, Inputs inputs, grape::spmcq::Writer output)
+  Node(ekf::Estimator estimator, Readers readers, grape::spmcq::Writer output)
     : estimator_{ std::move(estimator) }
-    , inputs_{ std::move(inputs) }
+    , imu_{ std::move(readers.imu) }
+    , gnss_{ std::move(readers.gnss) }
+    , gnss_heading_{ std::move(readers.gnss_heading) }
+    , baro_{ std::move(readers.baro) }
+    , mag_{ std::move(readers.mag) }
     , output_{ std::move(output) } {
   }
 
@@ -126,12 +214,11 @@ public:
     // horizon past them
     const auto push = [this](const auto& sample) { estimator_.push(sample); };
     auto lost = false;
-    lost |= inputs_.gnss && drain<ekf::GnssSample>(*inputs_.gnss, push);
-    lost |= inputs_.gnss_heading && drain<ekf::GnssHeadingSample>(*inputs_.gnss_heading, push);
-    lost |= inputs_.baro && drain<ekf::BaroSample>(*inputs_.baro, push);
-    lost |= inputs_.mag && drain<ekf::MagSample>(*inputs_.mag, push);
-    lost |= drain<ekf::ImuSample>(inputs_.imu,
-                                  [this](const ekf::ImuSample& sample) { pushImu(sample); });
+    lost |= drain(gnss_, push);
+    lost |= drain(gnss_heading_, push);
+    lost |= drain(baro_, push);
+    lost |= drain(mag_, push);
+    lost |= drain(imu_, [this](const ekf::ImuSample& sample) { pushImu(sample); });
     if (lost) {
       lost_.fetch_add(1, std::memory_order_relaxed);
     }
@@ -140,6 +227,25 @@ public:
       rings::write(output_, *estimate);
       last_published_ = estimate->time;
     }
+    polls_.fetch_add(1, std::memory_order_seq_cst);  // after every read: see Input
+  }
+
+  /// Replaces each retired input ring with its successor, once ready, and finds the input rings
+  /// that no writer holds. For one thread other than the real-time one (see Input).
+  /// @return The names of the input rings whose driver is not running, if any
+  auto supervise() -> std::string {
+    auto idle = std::string{};
+    const auto check = [this, &idle]<rings::Frame T>(Input<T>& input) {
+      if (!input.supervise(polls_)) {
+        idle += std::format(" '{}'", rings::Ring<T>::NAME);
+      }
+    };
+    check(imu_);
+    check(gnss_);
+    check(gnss_heading_);
+    check(baro_);
+    check(mag_);
+    return idle;
   }
 
   /// @return Times a reader was lapped and lost frames
@@ -168,12 +274,17 @@ private:
   }
 
   ekf::Estimator estimator_;
-  Inputs inputs_;
+  Input<ekf::ImuSample> imu_;
+  Input<ekf::GnssSample> gnss_;
+  Input<ekf::GnssHeadingSample> gnss_heading_;
+  Input<ekf::BaroSample> baro_;
+  Input<ekf::MagSample> mag_;
   grape::spmcq::Writer output_;
   std::optional<ekf::Timestamp> last_imu_;
   ekf::Timestamp last_published_;
   std::atomic<std::uint64_t> lost_{ 0 };
   std::atomic<std::uint64_t> imu_gaps_{ 0 };
+  std::atomic<std::uint64_t> polls_{ 0 };  //!< Polls ended: see Input
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -243,7 +354,7 @@ auto main(int argc, const char* argv[]) -> int {
       grape::panic(std::string{ output.error().message() });
     }
     auto node = Node{ *std::move(estimator),
-                      Inputs{
+                      Readers{
                           .imu = *std::move(imu),
                           .gnss = std::move(gnss),
                           .gnss_heading = std::move(gnss_heading),
@@ -279,6 +390,9 @@ auto main(int argc, const char* argv[]) -> int {
     auto last_printed = std::optional<ekf::Timestamp>{};
     while (!s_exit.test()) {
       std::this_thread::sleep_for(PRINT_PERIOD);
+      if (const auto idle = node.supervise(); !idle.empty()) {
+        std::println("No driver writing to{}", idle);
+      }
       // Latest re-reads the newest frame: a new estimate is one with a new time
       const auto estimate =
           rings::read<ekf::Estimate>(*monitor, grape::spmcq::Reader::Policy::Latest);

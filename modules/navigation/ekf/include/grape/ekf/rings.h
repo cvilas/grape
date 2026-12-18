@@ -85,7 +85,8 @@ auto formatTag() -> std::string {
 }
 
 //-------------------------------------------------------------------------------------------------
-/// Creates the ring for frame type T. Fails if it already exists (another writer is running).
+/// Creates the ring for frame type T, or continues the one a writer that exited left. Fails if
+/// another writer is running.
 /// @param name Ring name; the default unless running more than one ring of a type
 template <Frame T>
 auto createWriter(std::string_view name = Ring<T>::NAME) -> std::expected<spmcq::Writer, Error> {
