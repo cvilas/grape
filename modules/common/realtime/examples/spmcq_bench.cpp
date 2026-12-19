@@ -27,10 +27,13 @@ auto uniqueShmName() -> std::string {
 
 //-------------------------------------------------------------------------------------------------
 /// A ring name, removed when this goes out of scope: rings outlive their writers. Declare it
-/// before the writer.
+/// before the writer. Names repeat from run to run, so a ring left by an interrupted run is removed
+/// first: a new writer would otherwise continue it, and its readers start on stale frames.
 struct BenchRing {
   std::string name = uniqueShmName();
-  BenchRing() = default;
+  BenchRing() {
+    std::ignore = Writer::remove(name);
+  }
   ~BenchRing() {
     std::ignore = Writer::remove(name);
   }
