@@ -73,6 +73,17 @@ TEST_CASE("[configuration script tests]", "[script]") {
     CHECK_THAT(static_cast<double>(circ.value()),
                Catch::Matchers::WithinRel(EXPECTED_CIRC, EPSILON));
 
+    // double keeps the full precision of a Lua number
+    const auto circ_double = table.value().read<double>("circumference");
+    CHECK(circ_double.has_value());
+    CHECK_THAT(circ_double.value(), Catch::Matchers::WithinULP(EXPECTED_CIRC, 0));
+
+    // double from an array
+    const auto double_from_array =
+        root_table.read<ConfigTable>("test_array").value().read<double>(1);
+    CHECK(double_from_array.has_value());
+    CHECK_THAT(double_from_array.value(), Catch::Matchers::WithinULP(28., 0));
+
     // array of values
     const auto array_result = root_table.read<ConfigTable>("test_array");
     CHECK(array_result.has_value());

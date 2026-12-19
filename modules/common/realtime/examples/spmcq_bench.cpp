@@ -6,9 +6,11 @@
 #include <cstring>
 #include <format>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 #include <benchmark/benchmark.h>
+#include <unistd.h>
 
 #include "grape/realtime/spmcq.h"
 
@@ -19,10 +21,28 @@ using grape::spmcq::Reader;
 using grape::spmcq::Writer;
 
 //-------------------------------------------------------------------------------------------------
+/// Unique to this process and benchmark, so that no run meets a ring of another, running or
+/// interrupted
 auto uniqueShmName() -> std::string {
   static std::atomic<std::uint32_t> counter{ 0 };
-  return std::format("spmcq_bench_{}", counter.fetch_add(1, std::memory_order_relaxed));
+  return std::format("spmcq_bench_{}_{}", ::getpid(),
+                     counter.fetch_add(1, std::memory_order_relaxed));
 }
+
+//-------------------------------------------------------------------------------------------------
+/// A unique ring name, removed when this goes out of scope: rings outlive their writers. Declare it
+/// before the writer.
+struct BenchRing {
+  std::string name = uniqueShmName();
+  BenchRing() = default;
+  ~BenchRing() {
+    std::ignore = Writer::remove(name);
+  }
+  BenchRing(const BenchRing&) = delete;
+  BenchRing(BenchRing&&) = delete;
+  auto operator=(const BenchRing&) -> BenchRing& = delete;
+  auto operator=(BenchRing&&) -> BenchRing& = delete;
+};
 
 //-------------------------------------------------------------------------------------------------
 void bmSpmcqWrite(benchmark::State& state) {
@@ -30,7 +50,8 @@ void bmSpmcqWrite(benchmark::State& state) {
   // Fixed capacity: ring semantics mean writes always succeed regardless of reader pace.
   static constexpr auto CAPACITY = 1024UZ;
   const auto config = Config{ .frame_length = data_size, .num_frames = CAPACITY };
-  auto maybe_writer = Writer::create(uniqueShmName(), config);
+  const auto ring = BenchRing{};
+  auto maybe_writer = Writer::create(ring.name, config);
   if (not maybe_writer) {
     throw std::runtime_error(std::string{ maybe_writer.error().message() });
   }
@@ -53,7 +74,8 @@ void bmSpmcqWrite(benchmark::State& state) {
 void bmSpmcqRead(benchmark::State& state) {
   const auto data_size = static_cast<std::size_t>(state.range(0));
   const auto num_frames = static_cast<std::size_t>(state.max_iterations);
-  const auto shm_name = uniqueShmName();
+  const auto ring = BenchRing{};
+  const auto& shm_name = ring.name;
   // capacity is num_frames + 1 so that after pre-filling num_frames writes,
   // read_lag = num_frames < capacity holds (read_lag == capacity is treated as Dropped).
   const auto config = Config{ .frame_length = data_size, .num_frames = num_frames + 1UZ };

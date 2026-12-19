@@ -30,6 +30,7 @@ template <typename T>
 concept Parsable = std::is_same_v<T, bool> ||         //
                    std::is_same_v<T, int> ||          //
                    std::is_same_v<T, float> ||        //
+                   std::is_same_v<T, double> ||       //
                    std::is_same_v<T, std::string> ||  //
                    std::is_same_v<T, ConfigTable>;
 
@@ -116,6 +117,9 @@ private:
   [[nodiscard]] auto readFloat(const std::string& key) const
       -> std::expected<float, ConfigTable::Error>;
 
+  [[nodiscard]] auto readDouble(const std::string& key) const
+      -> std::expected<double, ConfigTable::Error>;
+
   [[nodiscard]] auto readString(const std::string& key) const
       -> std::expected<std::string, ConfigTable::Error>;
 
@@ -127,6 +131,8 @@ private:
   [[nodiscard]] auto readInt(size_t index) const -> std::expected<int, ConfigTable::Error>;
 
   [[nodiscard]] auto readFloat(size_t index) const -> std::expected<float, ConfigTable::Error>;
+
+  [[nodiscard]] auto readDouble(size_t index) const -> std::expected<double, ConfigTable::Error>;
 
   [[nodiscard]] auto readString(size_t index) const
       -> std::expected<std::string, ConfigTable::Error>;
@@ -154,6 +160,8 @@ inline auto ConfigTable::read(const std::string& key) const
     return readInt(key);
   } else if constexpr (std::is_same_v<T, float>) {
     return readFloat(key);
+  } else if constexpr (std::is_same_v<T, double>) {
+    return readDouble(key);
   } else if constexpr (std::is_same_v<T, std::string>) {
     return readString(key);
   } else if constexpr (std::is_same_v<T, ConfigTable>) {
@@ -180,6 +188,8 @@ inline auto ConfigTable::read(size_t index) const -> std::expected<T, ConfigTabl
     return readInt(index);
   } else if constexpr (std::is_same_v<T, float>) {
     return readFloat(index);
+  } else if constexpr (std::is_same_v<T, double>) {
+    return readDouble(index);
   } else if constexpr (std::is_same_v<T, std::string>) {
     return readString(index);
   } else if constexpr (std::is_same_v<T, ConfigTable>) {
