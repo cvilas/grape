@@ -24,6 +24,11 @@ struct Sink {
   virtual ~Sink();
   virtual void write(const Record& record) = 0;
 
+  /// Called by the logger after it has written each batch of records. Sinks that buffer output
+  /// should pass it on here, rather than after every record.
+  virtual void flush() {
+  }
+
   Sink(Sink const&) = delete;
   Sink(Sink&&) = default;
   auto operator=(Sink const&) = delete;

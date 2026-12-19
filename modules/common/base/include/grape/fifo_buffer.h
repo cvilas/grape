@@ -19,7 +19,7 @@ namespace grape {
 //=================================================================================================
 /// Lock-free, non-blocking, multi-producer-single-consumer in-place modifiable raw FIFO buffer
 ///
-/// Implementation follows Dmitry Vyukov's bounded MPMC queue, specialised for a single consumer. 
+/// Implementation follows Dmitry Vyukov's bounded MPMC queue, specialised for a single consumer.
 ///
 class FIFOBuffer {  // NOLINT(clang-analyzer-optin.performance.Padding)
 public:
