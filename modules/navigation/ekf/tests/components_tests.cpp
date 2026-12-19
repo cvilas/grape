@@ -135,6 +135,36 @@ TEST_CASE("ImuDownSampler does not turn gyro bias into acceleration", "[ekf][imu
 // NOLINTEND(bugprone-unchecked-optional-access)
 
 //-------------------------------------------------------------------------------------------------
+TEST_CASE("ImuDownSampler removes gyro bias before composing rotations",
+          "[ekf][imu_down_sampler]") {
+  // Coning: the rotation axis alternates between x and y. Rotations about changing axes do not
+  // commute, so the bias must come off each raw increment, not off their composition.
+  static constexpr auto RAW_DT = Seconds{ 0.0025 };
+  static constexpr auto ANGLE = 0.05;        // rad per raw sample
+  const auto bias = Vec3{ 0.1, -0.2, 0.3 };  // rad/s
+  auto down_sampler = ekf::ImuDownSampler{ Seconds{ 0.01 } };
+  auto truth = linalg::identity<3>();
+  auto out = std::optional<ekf::ImuSample>{};
+  for (auto i = 0; i < 4; ++i) {
+    const auto true_angle = (i % 2 == 0) ? Vec3{ ANGLE, 0., 0. } : Vec3{ 0., ANGLE, 0. };
+    truth = truth * ekf::expMatrix(true_angle);
+    out = down_sampler.push(
+        ekf::ImuSample{
+            .time = at(3 * (i + 1)),
+            .delta_time = RAW_DT,
+            .delta_angle = linalg::Vector3<ekf::Body>{ true_angle + (bias * RAW_DT.count()) },
+            .delta_velocity = linalg::Vector3<ekf::Body>{ Vec3{} },
+        },
+        bias);
+  }
+  REQUIRE(out.has_value());
+  // What predictState() does with it: remove the bias over the period
+  // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+  const auto corrected = out->delta_angle.coordinates() - (bias * out->delta_time.count());
+  checkNear(ekf::expMatrix(corrected), truth, 1e-12);
+}
+
+//-------------------------------------------------------------------------------------------------
 TEST_CASE("The simulated accelerometer does not depend on gyro errors", "[ekf][simulation]") {
   // The body turns by its true rotation, whatever the gyro reports: the same draws of noise, with
   // and without gyro bias, give the same velocity increments
