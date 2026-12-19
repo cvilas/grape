@@ -239,7 +239,11 @@ Responsibility is split:
   each `Δv_i` is rotated by the attitude reached so far.
 - **Within a raw sample**, the driver handles them. The contract is that `Δθ` is the rotation over
   the interval and `Δv` is resolved at its start. `ImuSample::fromRates()` meets it to second order
-  for a rate constant over the interval. It cannot know how the rate changed in between.
+  for a rate constant over the interval. It cannot know how the rate changed in between, nor the
+  gyro bias: it turns the specific force by half the measured rotation, which tilts it by
+  `b_g dt / 2`. That is 5 µg for a 0.01 rad/s bias at 1 kHz, far below accelerometer bias
+  stability, and while still it is a constant body-frame offset the accelerometer bias absorbs.
+  The down-sampler, which spans many raw samples, does correct for the bias.
 
 A driver can do better than constant rates. Savage's two-sample algorithm assumes the rate varies
 linearly, and adds `(1/12) Δθ_(i-1) x Δθ_i` to each rotation increment (Savage 1998). PX4 applies a
