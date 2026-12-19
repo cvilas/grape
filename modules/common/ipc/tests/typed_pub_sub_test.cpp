@@ -15,6 +15,7 @@
 #include "grape/ipc/publisher.h"
 #include "grape/ipc/session.h"
 #include "grape/ipc/subscriber.h"
+#include "pub_sub_diagnostics.h"
 
 namespace {
 struct TestDataType {
@@ -62,7 +63,10 @@ TEST_CASE("Basic functionality of pub-sub templated on topic attributes", "[ipc]
   // create pub/sub
   auto publisher = TestPublisher(TestTopicAttributes{});
   auto moved_publisher = std::move(publisher);
-  const auto subscriber = grape::ipc::Subscriber(TestTopicAttributes{}, data_cb);
+  auto sub_matches = grape::ipc::test::MatchLog{};
+  const auto subscriber = grape::ipc::Subscriber(
+      TestTopicAttributes{}, data_cb,
+      [&sub_matches](const grape::ipc::Match& match) -> void { sub_matches.record(match); });
   static_assert(std::is_same_v<decltype(moved_publisher), TestPublisher>);
   static_assert(
       std::is_same_v<decltype(subscriber), const grape::ipc::Subscriber<TestTopicAttributes>>);
@@ -75,6 +79,9 @@ TEST_CASE("Basic functionality of pub-sub templated on topic attributes", "[ipc]
     std::this_thread::sleep_for(REG_WAIT_TIME);
     count_down--;
   }
+  INFO("Registered publishers:" << grape::ipc::test::registeredPublishers(
+                                       TestTopicAttributes::topicName())
+                                << "\nSubscriber match events:" << sub_matches.str());
   REQUIRE(subscriber.publisherCount() == 1U);
 
   // create test data

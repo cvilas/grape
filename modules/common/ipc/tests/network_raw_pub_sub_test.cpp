@@ -16,6 +16,7 @@
 #include "grape/ipc/raw_publisher.h"
 #include "grape/ipc/raw_subscriber.h"
 #include "grape/ipc/session.h"
+#include "pub_sub_diagnostics.h"
 
 namespace {
 
@@ -65,8 +66,11 @@ TEST_CASE("Basic pub-sub in network scope works", "[ipc]") {
   const auto publisher = grape::ipc::RawPublisher(topic, pub_match_cb);
 
   auto matched_pub_id = std::atomic_uint64_t{ 0 };
-  const auto sub_match_cb = [&matched_pub_id](const grape::ipc::Match& match) -> void {
+  auto sub_matches = grape::ipc::test::MatchLog{};
+  const auto sub_match_cb = [&matched_pub_id,
+                             &sub_matches](const grape::ipc::Match& match) -> void {
     matched_pub_id = match.remote_entity.id;
+    sub_matches.record(match);
   };
   const auto subscriber = grape::ipc::RawSubscriber(topic, qos, recv_callback, sub_match_cb);
 
@@ -78,6 +82,9 @@ TEST_CASE("Basic pub-sub in network scope works", "[ipc]") {
     std::this_thread::sleep_for(REG_WAIT_TIME);
     count_down--;
   }
+  INFO("Publisher " << std::format("{:#x}", publisher.id()) << ", registered publishers:"
+                    << grape::ipc::test::registeredPublishers(topic_name)
+                    << "\nSubscriber match events:" << sub_matches.str());
   REQUIRE(subscriber.publisherCount() == 1);
   REQUIRE(matched_sub_id != 0UL);
   REQUIRE(matched_pub_id != 0UL);
