@@ -225,10 +225,13 @@ between samples. Drivers that only report rates use `ImuSample::fromRates()`.
 The filter runs at 100 Hz, slower than most IMUs. [`ImuDownSampler`](../src/imu_down_sampler.cpp)
 combines raw samples without losing motion: rotations compose as `C ← C Exp(Δθ_i)`, and each
 `Δv_i` is rotated into the frame at the start of the filter period before it is summed. Summing raw
-`Δθ` instead would be wrong whenever the rotation axis changes (the coning error). The rotation
-applied to `Δv_i` is corrected for the gyro bias estimate: a still IMU with a biased gyro does not
-turn, and rotating by the measured angle would tilt gravity into a false horizontal acceleration
-(`g x bias x period / 2`: 0.5 mg for 0.01 rad/s at 100 Hz).
+`Δθ` instead would be wrong whenever the rotation axis changes (the coning error). The gyro bias
+estimate comes off each `Δθ_i` before it is composed: `C ← C Exp(Δθ_i - b dt_i)`. Removed from the
+composition afterwards, it would leave an error whenever the axis changes, for the same reason. The
+output is `Log(C) + Σ b dt_i`, so that the prediction, which removes the bias, recovers `C`
+exactly. The same `C` rotates `Δv_i`: a still IMU with a biased gyro does not turn, and rotating by
+the measured angle would tilt gravity into a false horizontal acceleration (`g x bias x period /
+2`: 0.5 mg for 0.01 rad/s at 100 Hz).
 
 **Coning and sculling.** When the rotation axis itself turns, as it does under vibration, rotations
 do not commute. A summed `Δθ` then misses a rotation, and the error builds into attitude drift
