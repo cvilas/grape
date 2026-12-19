@@ -285,13 +285,19 @@ void Estimator::initialise(const Vec3& mean_specific_force) {
   };
   // Heading: from the magnetometer if available. Dual-antenna GNSS heading, if used, replaces it
   // when its first sample arrives.
+  // The magnetometer's heading error grows as the horizontal field shrinks: near a magnetic pole,
+  // or from a sensor reading zero, it is no better than no heading at all.
   initial_heading_std_ = config_.alignment.unknown_heading_std;
   if ((config_.mag.fusion != MagFusion::Disabled) && last_mag_) {
     const auto level = fromEulerAngles(euler);
     const auto field_level = level * last_mag_->field.coordinates();
-    euler.yaw =
-        wrapPi(config_.mag.declination.value_or(0.) - std::atan2(field_level(1), field_level(0)));
-    initial_heading_std_ = MAG_HEADING_STD;
+    const auto horizontal = std::hypot(field_level(0), field_level(1));
+    const auto heading_std = std::max(MAG_HEADING_STD, config_.mag.noise / horizontal);
+    if (heading_std < initial_heading_std_) {
+      euler.yaw =
+          wrapPi(config_.mag.declination.value_or(0.) - std::atan2(field_level(1), field_level(0)));
+      initial_heading_std_ = heading_std;
+    }
   }
 
   state_ = NominalState{};

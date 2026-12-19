@@ -10,6 +10,7 @@
 #include "catch2/catch_test_macros.hpp"
 #include "grape/ekf/height_bias_estimator.h"
 #include "grape/ekf/imu_down_sampler.h"
+#include "grape/ekf/simulation.h"
 #include "grape/ekf/time_buffer.h"
 #include "test_helpers.h"
 
@@ -132,6 +133,23 @@ TEST_CASE("ImuDownSampler does not turn gyro bias into acceleration", "[ekf][imu
   checkNear(out->delta_velocity.coordinates(), Vec3{ 0., 0., -GRAVITY * period }, 1e-12);
 }
 // NOLINTEND(bugprone-unchecked-optional-access)
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("The simulated accelerometer does not depend on gyro errors", "[ekf][simulation]") {
+  // The body turns by its true rotation, whatever the gyro reports: the same draws of noise, with
+  // and without gyro bias, give the same velocity increments
+  auto with_bias = ekf::SimulationConfig{};
+  with_bias.gyro_bias = Vec3{ 0.1, -0.1, 0.1 };  // rad/s
+  auto without_bias = with_bias;
+  without_bias.gyro_bias = Vec3{};
+  auto sim_a = ekf::Simulator{ with_bias };
+  auto sim_b = ekf::Simulator{ without_bias };
+  for (auto step = 0; step < 4000; ++step) {  // through the still period and into the turn
+    const auto biased = sim_a.next().imu;
+    const auto unbiased = sim_b.next().imu;
+    REQUIRE(biased.delta_velocity.coordinates() == unbiased.delta_velocity.coordinates());
+  }
+}
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("HeightBiasEstimator learns a constant offset", "[ekf][height_bias_estimator]") {

@@ -69,6 +69,28 @@ TEST_CASE("A constant body rate integrates to the expected rotation", "[ekf][pro
 }
 
 //-------------------------------------------------------------------------------------------------
+TEST_CASE("Accelerometer bias is removed in the frame it turns with", "[ekf][propagation]") {
+  // The bias is fixed in the body. While the body turns, its contribution to a velocity increment
+  // resolved at the start of the interval turns too: Exp(Δθ / 2) b dt, to second order.
+  const auto unbiased = ekf::NominalState{};
+  auto imu = restingImu(unbiased);
+  static constexpr auto YAW_RATE = 2.;  // rad/s
+  imu.delta_angle =
+      imu.delta_angle + linalg::Vector3<ekf::Body>{ Vec3{ 0., 0., YAW_RATE * PERIOD.count() } };
+  const auto bias = Vec3{ 0.2, -0.1, 0.05 };  // m/s²
+  auto biased_imu = imu;
+  biased_imu.delta_velocity = linalg::Vector3<ekf::Body>{
+    imu.delta_velocity.coordinates() +
+    (ekf::expMatrix(imu.delta_angle.coordinates() * 0.5) * bias * PERIOD.count())
+  };
+  auto biased = unbiased;
+  biased.accel_bias = bias;
+  const auto expected = ekf::predictState(unbiased, imu);
+  const auto actual = ekf::predictState(biased, biased_imu);
+  checkNear(actual.velocity, expected.velocity, 1e-12);
+}
+
+//-------------------------------------------------------------------------------------------------
 TEST_CASE("Transition matrix matches finite differences of the state prediction",
           "[ekf][propagation]") {
   // F is the Jacobian of predictState() with respect to the error state:

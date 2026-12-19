@@ -370,6 +370,23 @@ TEST_CASE("With all sensors, errors are small and consistent with the covariance
 }
 
 //-------------------------------------------------------------------------------------------------
+TEST_CASE("A field with no horizontal part gives no heading at alignment", "[ekf][estimator]") {
+  // As at a magnetic pole: the heading from it is arbitrary, and must not be trusted
+  auto sim = ekf::SimulationConfig{};
+  sim.earth_field = Vec3{ 0., 0., 5e-5 };
+  auto config = ekf::test::matchingConfig(sim);
+  config.gnss_heading.enabled = false;
+  auto heading_std = -1.;
+  static_cast<void>(fly(sim, config, 2., { .gnss_heading = false }, [&](const Errors& err) {
+    if (heading_std < 0.) {
+      heading_std = err.attitude_std(2);
+    }
+  }));
+  REQUIRE(heading_std > 0.);
+  CHECK(heading_std > 0.9 * config.alignment.unknown_heading_std);
+}
+
+//-------------------------------------------------------------------------------------------------
 TEST_CASE("Magnetometer and declination give true heading without dual-antenna GNSS",
           "[ekf][estimator]") {
   const auto sim = ekf::SimulationConfig{};

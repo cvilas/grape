@@ -119,12 +119,14 @@ auto Simulator::next() -> SimulatedSamples {
   const auto dt = Seconds{ imu_period_ };
 
   // IMU: increments over the period from mid-point truth, with the velocity increment resolved in
-  // the body frame at the start of the period. Second-order accurate.
+  // the body frame at the start of the period: rotated back by the body's true rotation to
+  // mid-period, not the measured one, which gyro bias and noise corrupt. Second-order accurate.
   const auto mid = truth(now - (imu_period_ / 2));
-  const auto delta_angle = ((mid.angular_rate + config_.gyro_bias) * dt.count()) +
+  const auto true_angle = mid.angular_rate * dt.count();
+  const auto delta_angle = true_angle + (config_.gyro_bias * dt.count()) +
                            gaussian3(config_.gyro_noise * std::sqrt(dt.count()));
   const auto delta_velocity =
-      (expMatrix(delta_angle / 2.) * (mid.specific_force + config_.accel_bias) * dt.count()) +
+      (expMatrix(true_angle / 2.) * (mid.specific_force + config_.accel_bias) * dt.count()) +
       gaussian3(config_.accel_noise * std::sqrt(dt.count()));
   auto samples = SimulatedSamples{
     .imu = { .time = now,
