@@ -252,7 +252,9 @@ such as a 200 Hz IMU on a multirotor.
 
 The nominal state is propagated with the full nonlinear equations
 ([`predictState()`](../src/propagation.cpp)). With the bias-corrected increments
-`Δθ' = Δθ - b_g dt` and `Δv' = Δv - b_a dt`:
+`Δθ' = Δθ - b_g dt` and `Δv' = Δv - Exp(Δθ'/2) b_a dt`. The accelerometer bias is fixed in the
+body, which turns over the interval while `Δv` is resolved in the body frame at its start: to
+second order, the bias acts through the mid-interval body frame.
 
 ```text
 C_nb ← C_nb Exp(Δθ' - C_nbᵀ (ω_ie + ω_en) dt)           the body turns; so does NED
@@ -284,8 +286,12 @@ For velocity, the specific force rotated by a wrong attitude is wrong by `Exp(δ
 ≈ δθ x (C Δv) = -[C Δv]x δθ`:
 
 ```text
-δv' = δv - [C_nb Δv']x δθ - [2 ω_ie + ω_en]x δv dt - C_nb δb_a dt
+δv' = δv - [C_nb Δv']x δθ - [2 ω_ie + ω_en]x δv dt - C_nb(mid) δb_a dt
+       - C_nb(mid) [b_a]x δb_g dt²/2
 ```
+
+The last term is small: a gyro bias error also turns the frame through which the accelerometer
+bias acts.
 
 The term `-[C Δv]x δθ` is the most important coupling in inertial navigation. At rest,
 `C Δv ≈ [0, 0, -g dt]`, so a tilt error makes a horizontal velocity error grow at `g δθ`. This is
@@ -495,8 +501,10 @@ roll  = atan2(-f_y, -f_z)
 pitch = atan2(f_x, √(f_y² + f_z²))
 ```
 
-Heading comes from the magnetometer (levelled, plus the declination) if available. Otherwise it is
-zero with a large variance, until dual-antenna GNSS or motion (section 9) provide it. Position comes
+Heading comes from the magnetometer (levelled, plus the declination) if available, with an
+uncertainty of at least the measurement noise over the horizontal field. Where that field is
+small, as near a magnetic pole, that is no better than no heading, and the magnetometer is not
+used for it. Otherwise heading is zero with a large variance, until dual-antenna GNSS or motion (section 9) provide it. Position comes
 from the first GNSS fix; until then the position hold keeps the filter well conditioned.
 
 ### 8.4 Resets

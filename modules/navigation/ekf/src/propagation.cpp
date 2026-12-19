@@ -32,16 +32,32 @@ auto earthTerms(const NominalState& state) -> EarthTerms {
 }
 
 //-------------------------------------------------------------------------------------------------
-/// Bias-corrected velocity increment, resolved in NED: C_nb Δv, where Δv is resolved in the body
-/// frame at the start of the interval. NED itself turns by ω_in dt meanwhile, so to second order
-/// the increment is resolved in the NED frame at mid-interval: Exp(-ω_in dt / 2) C_nb Δv.
-auto specificForceIncrementNed(const NominalState& state, const ImuSample& imu,
-                               const EarthTerms& earth) -> Vec3 {
+/// Rotation of the body over the interval, relative to inertial space, to mid-interval
+auto halfBodyRotation(const NominalState& state, const ImuSample& imu) -> Mat3 {
   static constexpr auto HALF = 0.5;
   const auto dt = imu.delta_time.count();
-  const auto delta_velocity = imu.delta_velocity.coordinates() - (state.accel_bias * dt);
-  const auto nav_rotation = expMatrix((earth.earth_rate + earth.transport_rate) * (-HALF * dt));
-  return nav_rotation * (rotation(state) * delta_velocity);
+  return expMatrix((imu.delta_angle.coordinates() - (state.gyro_bias * dt)) * HALF);
+}
+
+//-------------------------------------------------------------------------------------------------
+/// Resolves a vector in the NED frame at mid-interval from the body frame at the start of the
+/// interval: NED turns by ω_in dt meanwhile, so to second order Exp(-ω_in dt / 2) C_nb.
+auto bodyToMidNed(const NominalState& state, const ImuSample& imu, const EarthTerms& earth)
+    -> Mat3 {
+  static constexpr auto HALF = 0.5;
+  const auto dt = imu.delta_time.count();
+  return expMatrix((earth.earth_rate + earth.transport_rate) * (-HALF * dt)) * rotation(state);
+}
+
+//-------------------------------------------------------------------------------------------------
+/// Bias-corrected velocity increment, resolved in NED. Δv is resolved in the body frame at the
+/// start of the interval. The bias is fixed in the body, which turns over the interval: to second
+/// order, it acts through the mid-interval body frame.
+auto specificForceIncrementNed(const NominalState& state, const ImuSample& imu,
+                               const EarthTerms& earth) -> Vec3 {
+  const auto dt = imu.delta_time.count();
+  const auto bias = halfBodyRotation(state, imu) * state.accel_bias * dt;
+  return bodyToMidNed(state, imu, earth) * (imu.delta_velocity.coordinates() - bias);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -105,14 +121,19 @@ auto transitionMatrix(const NominalState& state, const ImuSample& imu) -> Covari
   // δv' = δv - [C_nb Δv]x δθ - [2ω_ie + ω_en]x δv dt - C_nb δb_a dt
   const auto f_v_theta = -skew(delta_velocity_ned);
   const auto f_v_v = eye - (skew(earth.coriolis_rate) * dt);
-  const auto f_v_ba = c_nb * -dt;
+  // The bias acts through the mid-interval body frame, which a gyro bias error also turns
+  const auto to_mid_ned = bodyToMidNed(state, imu, earth) * halfBodyRotation(state, imu);
+  const auto f_v_ba = to_mid_ned * -dt;
+  const auto f_v_bg = to_mid_ned * skew(state.accel_bias) * (-0.5 * dt * dt);
   setBlock<VELOCITY, ATTITUDE>(f_mat, f_v_theta);
   setBlock<VELOCITY, VELOCITY>(f_mat, f_v_v);
+  setBlock<VELOCITY, GYRO_BIAS>(f_mat, f_v_bg);
   setBlock<VELOCITY, ACCEL_BIAS>(f_mat, f_v_ba);
   // δp' = δp + (δv + δv') dt / 2, from the trapezoidal position update
   const auto half_dt = 0.5 * dt;
   setBlock<POSITION, ATTITUDE>(f_mat, f_v_theta * half_dt);
   setBlock<POSITION, VELOCITY>(f_mat, (eye + f_v_v) * half_dt);
+  setBlock<POSITION, GYRO_BIAS>(f_mat, f_v_bg * half_dt);
   setBlock<POSITION, ACCEL_BIAS>(f_mat, f_v_ba * half_dt);
   // Biases and magnetic field: random walks, identity blocks
   return f_mat;
