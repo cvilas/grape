@@ -6,6 +6,7 @@
 
 #include <optional>
 
+#include "grape/ekf/propagation.h"
 #include "grape/ekf/so3.h"
 #include "grape/ekf/types.h"
 
@@ -31,6 +32,12 @@ namespace grape::ekf {
 /// correction (Savage 1998; PX4 IntegratorConing). See docs/ekf_primer.md, section 5.1.
 class ImuDownSampler {
 public:
+  /// A filter-rate sample, and how it depends on the gyro bias the down-sampler removed from each
+  /// raw increment. The covariance prediction needs it; the state prediction does not.
+  struct Sample : ImuSample {
+    GyroBiasJacobians gyro_bias_jacobians;
+  };
+
   /// @param period Target filter period (> 0)
   explicit ImuDownSampler(Seconds period);
 
@@ -39,8 +46,7 @@ public:
   /// @return The accumulated sample when a filter period is complete. Its delta_angle includes the
   /// bias, as a measurement would; its delta_velocity is resolved in the body frame at the start of
   /// the period.
-  [[nodiscard]] auto push(const ImuSample& sample, const Vec3& gyro_bias)
-      -> std::optional<ImuSample>;
+  [[nodiscard]] auto push(const ImuSample& sample, const Vec3& gyro_bias) -> std::optional<Sample>;
 
   /// @return The samples accumulated since the last period completed, as push() would emit them if
   /// the period ended now; std::nullopt if there are none
@@ -50,6 +56,7 @@ private:
   Seconds period_;
   Mat3 corrected_{ linalg::identity<3>() };  //!< Body at start of period <- body now
   Vec3 bias_angle_;                          //!< Gyro bias removed from corrected_ (rad)
+  GyroBiasJacobians gyro_bias_jacobians_;    //!< Of corrected_ and delta_velocity_
   Vec3 delta_velocity_;                      //!< Resolved in body at start of period
   Seconds delta_time_{ 0. };
   std::optional<Timestamp> time_;  //!< Of the last sample accumulated, if any

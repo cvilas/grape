@@ -136,7 +136,7 @@ private:
   static constexpr auto IMU_CAPACITY = 128UZ;
   static constexpr auto AID_CAPACITY = 64UZ;
 
-  void step(const ImuSample& imu);
+  void step(const ImuDownSampler::Sample& imu);
   void align(const ImuSample& imu);
   void initialise(const Vec3& mean_specific_force);
   void updateOutput();
@@ -175,7 +175,8 @@ private:
   Timestamp::duration max_delay_;  //!< How far the fusion horizon trails the newest IMU sample
   Timestamp::duration min_aid_interval_;  //!< Aiding samples closer than this are dropped
   ImuDownSampler down_sampler_;
-  TimeBuffer<ImuSample, IMU_CAPACITY> imu_buffer_;
+  TimeBuffer<ImuDownSampler::Sample, IMU_CAPACITY> imu_buffer_;
+  std::optional<Timestamp> last_imu_time_;  //!< Of the newest raw IMU sample accepted
   TimeBuffer<GnssSample, AID_CAPACITY> gnss_buffer_;
   TimeBuffer<GnssHeadingSample, AID_CAPACITY> heading_buffer_;
   TimeBuffer<BaroSample, AID_CAPACITY> baro_buffer_;

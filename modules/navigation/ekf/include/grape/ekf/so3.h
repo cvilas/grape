@@ -52,6 +52,24 @@ inline auto expMatrix(const Vec3& theta) -> Mat3 {
 }
 
 //-------------------------------------------------------------------------------------------------
+/// @return Right Jacobian J_r(θ) = I - (1 - cos|θ|)/|θ|² [θ]x + (|θ| - sin|θ|)/|θ|³ [θ]x²: to first
+/// order, Exp(θ + δθ) = Exp(θ) Exp(J_r(θ) δθ)
+inline auto rightJacobian(const Vec3& theta) -> Mat3 {
+  static constexpr auto SMALL_ANGLE = 1e-6;
+  static constexpr auto HALF = 0.5;
+  static constexpr auto SIXTH = 1. / 6.;
+  const auto angle = linalg::norm(theta);
+  const auto sk = skew(theta);
+  if (angle < SMALL_ANGLE) {
+    return linalg::identity<3>() - (sk * HALF) + ((sk * sk) * SIXTH);  // Taylor series
+  }
+  const auto angle2 = angle * angle;
+  const auto cos_term = (1. - std::cos(angle)) / angle2;
+  const auto sin_term = (angle - std::sin(angle)) / (angle2 * angle);
+  return linalg::identity<3>() - (sk * cos_term) + ((sk * sk) * sin_term);
+}
+
+//-------------------------------------------------------------------------------------------------
 /// @return Unit quaternion q with rotationMatrix(q) == expMatrix(theta). Accurate for any angle,
 /// including zero.
 inline auto expQuaternion(const Vec3& theta) -> Quat {

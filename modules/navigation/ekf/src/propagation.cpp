@@ -100,7 +100,8 @@ auto predictState(const NominalState& state, const ImuSample& imu) -> NominalSta
 }
 
 //-------------------------------------------------------------------------------------------------
-auto transitionMatrix(const NominalState& state, const ImuSample& imu) -> Covariance {
+auto transitionMatrix(const NominalState& state, const ImuSample& imu,
+                      const std::optional<GyroBiasJacobians>& gyro_bias_jacobians) -> Covariance {
   using namespace state;
   const auto dt = imu.delta_time.count();
   const auto earth = earthTerms(state);
@@ -111,20 +112,27 @@ auto transitionMatrix(const NominalState& state, const ImuSample& imu) -> Covari
   const auto nav_rate = earth.earth_rate + earth.transport_rate;
   const auto delta_angle = imu.delta_angle.coordinates() - (state.gyro_bias * dt) -
                            (linalg::transpose(c_nb) * nav_rate * dt);
-  // The bias acts throughout the interval: to second order, through the mid-interval attitude
-  const auto c_nb_mid = c_nb * expMatrix(delta_angle * 0.5);
+  // A bias error turns the body's rotation over the interval, Exp(Δθ'), to Exp(Δθ') Exp(A δb_g).
+  // For a raw sample A = -J_r(Δθ') dt; a down-sampled one composed many, and carries its own.
+  const auto bias_jacobians = gyro_bias_jacobians.value_or(GyroBiasJacobians{
+      .attitude = rightJacobian(delta_angle) * -dt,
+      .velocity = Mat3{},
+  });
 
   auto f_mat = linalg::identity<SIZE>();
-  // δθ' = (I - [ω_in]x dt) δθ - C_nb(mid) δb_g dt
+  // δθ' = (I - [ω_in]x dt) δθ + C_nb Exp(Δθ') A δb_g
   setBlock<ATTITUDE, ATTITUDE>(f_mat, eye - (skew(nav_rate) * dt));
-  setBlock<ATTITUDE, GYRO_BIAS>(f_mat, c_nb_mid * -dt);
+  setBlock<ATTITUDE, GYRO_BIAS>(f_mat, c_nb * expMatrix(delta_angle) * bias_jacobians.attitude);
   // δv' = δv - [C_nb Δv]x δθ - [2ω_ie + ω_en]x δv dt - C_nb δb_a dt
   const auto f_v_theta = -skew(delta_velocity_ned);
   const auto f_v_v = eye - (skew(earth.coriolis_rate) * dt);
-  // The bias acts through the mid-interval body frame, which a gyro bias error also turns
-  const auto to_mid_ned = bodyToMidNed(state, imu, earth) * halfBodyRotation(state, imu);
+  // The bias acts through the mid-interval body frame, which a gyro bias error also turns. A
+  // down-sampled increment depends on the gyro bias too, through the rotations that combined it.
+  const auto body_to_ned = bodyToMidNed(state, imu, earth);
+  const auto to_mid_ned = body_to_ned * halfBodyRotation(state, imu);
   const auto f_v_ba = to_mid_ned * -dt;
-  const auto f_v_bg = to_mid_ned * skew(state.accel_bias) * (-0.5 * dt * dt);
+  const auto f_v_bg = (to_mid_ned * skew(state.accel_bias) * (-0.5 * dt * dt)) +
+                      (body_to_ned * bias_jacobians.velocity);
   setBlock<VELOCITY, ATTITUDE>(f_mat, f_v_theta);
   setBlock<VELOCITY, VELOCITY>(f_mat, f_v_v);
   setBlock<VELOCITY, GYRO_BIAS>(f_mat, f_v_bg);
@@ -162,8 +170,9 @@ auto processNoise(const ProcessNoise& noise, Seconds dt) -> Covariance {
 
 //-------------------------------------------------------------------------------------------------
 auto predictCovariance(const Covariance& covariance, const NominalState& state,
-                       const ImuSample& imu, const ProcessNoise& noise) -> Covariance {
-  const auto f_mat = transitionMatrix(state, imu);
+                       const ImuSample& imu, const ProcessNoise& noise,
+                       const std::optional<GyroBiasJacobians>& gyro_bias_jacobians) -> Covariance {
+  const auto f_mat = transitionMatrix(state, imu, gyro_bias_jacobians);
   auto predicted =
       (f_mat * covariance * linalg::transpose(f_mat)) + processNoise(noise, imu.delta_time);
   // Round-off makes the product slightly asymmetric; restore exact symmetry
