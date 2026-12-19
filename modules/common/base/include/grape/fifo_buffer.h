@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "grape/exception.h"
+#include "grape/utils/cpu.h"
 
 namespace grape {
 
@@ -50,9 +51,6 @@ public:
   [[nodiscard]] auto count() const noexcept -> std::size_t;
 
 private:
-  /// Fixed rather than std::hardware_destructive_interference_size, which may vary the ABI. 128
-  /// bytes is the line size on Apple silicon, and x86 prefetches lines in pairs.
-  static constexpr auto CACHE_LINE = 128UZ;
   static_assert(std::atomic_size_t::is_always_lock_free);
 
   [[nodiscard]] auto frame(std::size_t slot) -> std::span<std::byte> {
@@ -66,8 +64,8 @@ private:
   std::vector<std::atomic_size_t> sequences_;
   std::vector<std::byte> frames_;
 
-  alignas(CACHE_LINE) std::atomic_size_t head_{ 0 };  //!< next position to write, by producers
-  alignas(CACHE_LINE) std::atomic_size_t tail_{ 0 };  //!< next position to read, by the consumer
+  alignas(CACHE_LINE_SIZE) std::atomic_size_t head_{ 0 };  //!< next position to write, by producers
+  alignas(CACHE_LINE_SIZE) std::atomic_size_t tail_{ 0 };  //!< next position to read, by consumer
   std::size_t tail_slot_{ 0 };  //!< tail_ % num_frames, kept by the consumer (see visitToRead)
 };
 

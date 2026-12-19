@@ -8,12 +8,12 @@
 #include <atomic>
 #include <format>
 #include <memory>
-#include <new>
 #include <tuple>  // for __ignore_type, ignore
 #include <type_traits>
 
 #include "grape/exception.h"
 #include "grape/shared_memory.h"
+#include "grape/utils/cpu.h"
 
 namespace {
 //-------------------------------------------------------------------------------------------------
@@ -76,7 +76,7 @@ auto Writer::create(std::string_view name, const Config& config,
   const auto control_len = sizeof(Control);
   const auto metadata_len = metadata.size_bytes();
   const auto preamble_len = control_len + metadata_len;
-  const auto frames_offset = alignUp(preamble_len, std::hardware_destructive_interference_size);
+  const auto frames_offset = alignUp(preamble_len, grape::CACHE_LINE_SIZE);
   const auto shm_len = frames_offset + data_size;
   auto maybe_shm = SharedMemory::create(shm_name, shm_len, SharedMemory::Access::ReadWrite);
   if (not maybe_shm) {

@@ -7,6 +7,7 @@ declare_module(NAME utils NO_MODULE_DEPENDENCIES)
 # library sources
 set(HEADERS
     include/grape/utils/attributes.h
+    include/grape/utils/cpu.h
     include/grape/utils/detail/enums_detail.h
     include/grape/utils/enums.h
     include/grape/utils/file_system.h
