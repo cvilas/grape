@@ -60,8 +60,8 @@ Long-running stress tests are hidden from default test runs (and CI) using the C
 
 ## TODO
 
-- [ ] Recover SPMC channels from stale shared memory after writer crashes
-- [ ] Detect SPMC writer death or restart
+- [x] Recover SPMC channels from stale shared memory after writer crashes
+- [x] Detect SPMC writer death or restart
 - [ ] Make `Thread` setup, teardown, and stop semantics failure-safe
   - Insert logging to capture timer overruns in the loop
   - The default `setup` returns `false`. A user who sets only `process` gets a thread that 
