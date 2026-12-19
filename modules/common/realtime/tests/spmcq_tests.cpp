@@ -9,6 +9,7 @@
 #include <cstring>
 #include <expected>
 #include <format>
+#include <span>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -302,6 +303,72 @@ TEST_CASE("A writer that crashed is replaced, and readers read on", "[spmcq]") {
   REQUIRE(writer);
   writeValue(*writer, 2U);
   REQUIRE(readValue(*reader, Reader::Policy::Next) == std::pair{ Reader::Status::Ok, 2UL });
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("A frame being written when its writer is killed is never read", "[spmcq]") {
+  // The writer dies half way through overwriting the oldest frame, the one a lagging reader reads
+  // next. Its frame index is write_count, which no reader accepts: the reader reports the frames
+  // dropped, never the torn one. A new writer overwrites it and readers read on.
+  const auto ring = TestRing{};
+  const auto& name = ring.name;
+  static constexpr auto FRAME_LENGTH = 64U;
+  static constexpr auto NUM_FRAMES = 4U;
+  const auto config = Config{ .frame_length = FRAME_LENGTH, .num_frames = NUM_FRAMES };
+  const auto fill = [](std::uint8_t value) {
+    return [value](std::span<std::byte> frame) -> bool {
+      std::ranges::fill(frame, static_cast<std::byte>(value));
+      return true;
+    };
+  };
+
+  // Frame 0, then a reader that has not read it yet
+  {
+    auto writer = Writer::create(name, config);
+    REQUIRE(writer);
+    writer->visit(fill(0U));
+  }
+  auto reader = Reader::connect(name);
+  REQUIRE(reader);
+
+  const auto child = ::fork();
+  REQUIRE(child >= 0);
+  if (child == 0) {
+    auto writer = Writer::create(name, config);
+    if (writer) {
+      for (auto value = std::uint8_t{ 1 }; value < NUM_FRAMES; ++value) {
+        writer->visit(fill(value));
+      }
+      // Frame 4 goes where frame 0 is: write half of it, and die
+      writer->visit([](std::span<std::byte> frame) -> bool {
+        std::ranges::fill(frame.first(frame.size() / 2), std::byte{ 0xFF });
+        std::ignore = ::raise(SIGKILL);
+        return true;
+      });
+    }
+    ::_exit(1);
+  }
+  auto status = 0;
+  REQUIRE(::waitpid(child, &status, 0) == child);
+  REQUIRE(WIFSIGNALED(status));
+
+  auto frame = std::vector<std::byte>{};
+  const auto copy = [&frame](std::span<const std::byte> data) -> bool {
+    frame.assign(data.begin(), data.end());
+    return true;
+  };
+  const auto uniform = [&frame](std::uint8_t value) {
+    return std::ranges::all_of(frame,
+                               [value](std::byte byte) { return byte == std::byte{ value }; });
+  };
+  REQUIRE(reader->visit(copy) == Reader::Status::Dropped);  // frame 0 is gone, and 4 is torn
+  REQUIRE(reader->visit(copy) == Reader::Status::Empty);
+
+  auto writer = Writer::create(name, config);
+  REQUIRE(writer);
+  writer->visit(fill(4U));
+  REQUIRE(reader->visit(copy) == Reader::Status::Ok);
+  REQUIRE(uniform(4U));
 }
 
 //-------------------------------------------------------------------------------------------------
