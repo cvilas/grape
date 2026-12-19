@@ -64,7 +64,7 @@ public:
     }
   }
 
-  /// @return Total number of logs that were missed due to queue overflow
+  /// @return Total number of logs missed, due to queue overflow or the sink failing to write
   [[nodiscard]] auto missedLogs() const noexcept -> std::uint32_t {
     return missed_logs_.load(std::memory_order_relaxed);
   }

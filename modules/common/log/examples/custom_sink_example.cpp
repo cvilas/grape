@@ -3,6 +3,8 @@
 //=================================================================================================
 
 #include <fstream>
+#include <print>
+#include <span>
 
 #include "grape/exception.h"
 #include "grape/log/logger.h"
@@ -11,8 +13,10 @@ namespace {
 //=================================================================================================
 // Custom log sink implementation
 struct CustomSink : public grape::log::Sink {
-  void write(const grape::log::Record& rec) override {
-    std::println("[{}] {}", rec.timestamp, rec.message.cStr());
+  void write(std::span<const grape::log::Record> records) override {
+    for (const auto& rec : records) {
+      std::println("[{}] {}", rec.timestamp, rec.message.cStr());
+    }
   }
 };
 }  // namespace
