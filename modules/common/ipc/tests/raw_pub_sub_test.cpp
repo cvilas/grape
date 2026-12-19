@@ -5,8 +5,11 @@
 #include <algorithm>
 #include <atomic>
 #include <climits>
+#include <cstdint>
+#include <format>
 #include <random>
 #include <semaphore>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -20,11 +23,26 @@ namespace {
 
 // NOLINTBEGIN(cert-err58-cpp)
 
+// Built once per scope (see CMakeLists.txt) as separate processes
+#ifdef GRAPE_IPC_TEST_NETWORK_SCOPE
+constexpr auto SCOPE = grape::ipc::Config::Scope::Network;
+constexpr auto SCOPE_NAME = std::string_view{ "network" };
+#else
+constexpr auto SCOPE = grape::ipc::Config::Scope::Host;
+constexpr auto SCOPE_NAME = std::string_view{ "host" };
+#endif
+
 //=================================================================================================
-TEST_CASE("Basic pub-sub on large message works in host-only scope", "[ipc]") {
-  grape::ipc::init(grape::ipc::Config{});
+TEST_CASE("Basic pub-sub on large message works", "[ipc]") {
+  grape::ipc::init(grape::ipc::Config{ .scope = SCOPE });
+
+  std::random_device rd;
+
+  // Scope prefix plus a random 64-bit suffix makes the topic unique to this run, so concurrent
+  // instances of this test (other scope, parallel ctest jobs, other hosts) cannot cross-talk
+  const auto run_id = (static_cast<std::uint64_t>(rd()) << 32U) | rd();
   const auto topic = grape::ipc::Topic{
-    .name = std::format("pub_sub_test_{}", grape::WallClock::now().time_since_epoch().count()),
+    .name = std::format("{}_pub_sub_test_{:016x}", SCOPE_NAME, run_id),
     .type_name = "byte",
   };
 
@@ -33,7 +51,6 @@ TEST_CASE("Basic pub-sub on large message works in host-only scope", "[ipc]") {
   auto payload = std::vector<std::byte>(PAYLOAD_SIZE);
 
   // Set random pattern in the payload
-  std::random_device rd;
   std::mt19937 gen(rd());
   std::uniform_int_distribution<> dis(CHAR_MIN, CHAR_MAX);
   std::ranges::generate(payload,
