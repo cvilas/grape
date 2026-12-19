@@ -3,12 +3,15 @@
 //=================================================================================================
 
 #include <algorithm>
+#include <format>
 #include <random>
 #include <semaphore>
 #include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#include <unistd.h>
 
 #include "catch2/catch_test_macros.hpp"
 #include "grape/ipc/config.h"
@@ -26,9 +29,9 @@ struct TestTopicAttributes {
   using DataType = TestDataType;
   static constexpr auto QOS = grape::ipc::QoS::BestEffort;
   static constexpr auto SERDES_BUFFER_SIZE = 1024U;
+  /// Unique to this process: tests running at the same time must not see each other
   static auto topicName() -> std::string {
-    static auto now = grape::WallClock::now().time_since_epoch().count();
-    return { std::format("typed_pub_sub_test_{}", now) };
+    return { std::format("typed_pub_sub_test_{}", ::getpid()) };
   }
 };
 

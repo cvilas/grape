@@ -3,13 +3,17 @@
 //=================================================================================================
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <climits>
 #include <format>
 #include <random>
 #include <semaphore>
+#include <string_view>
 #include <thread>
 #include <vector>
+
+#include <unistd.h>
 
 #include "catch2/catch_test_macros.hpp"
 #include "grape/ipc/config.h"
@@ -26,8 +30,12 @@ TEST_CASE("Basic pub-sub in network scope works", "[ipc]") {
   const auto config = grape::ipc::Config{ .scope = grape::ipc::Config::Scope::Network };
   grape::ipc::init(config);
 
+  // Unique to this process and host: tests running at the same time, here or on another host in
+  // network scope, must not see each other
+  auto host = std::array<char, HOST_NAME_MAX + 1>{};
+  REQUIRE(::gethostname(host.data(), host.size()) == 0);
   const auto topic_name =
-      std::format("pub_sub_test_{}", grape::WallClock::now().time_since_epoch().count());
+      std::format("network_raw_pub_sub_test_{}_{}", std::string_view{ host.data() }, ::getpid());
   const auto topic = grape::ipc::Topic{
     .name = topic_name,
     .type_name = "byte",

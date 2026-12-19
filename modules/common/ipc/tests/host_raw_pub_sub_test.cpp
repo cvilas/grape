@@ -5,10 +5,13 @@
 #include <algorithm>
 #include <atomic>
 #include <climits>
+#include <format>
 #include <random>
 #include <semaphore>
 #include <thread>
 #include <vector>
+
+#include <unistd.h>
 
 #include "catch2/catch_test_macros.hpp"
 #include "grape/ipc/config.h"
@@ -24,7 +27,8 @@ namespace {
 TEST_CASE("Basic pub-sub on large message works in host-only scope", "[ipc]") {
   grape::ipc::init(grape::ipc::Config{});
   const auto topic = grape::ipc::Topic{
-    .name = std::format("pub_sub_test_{}", grape::WallClock::now().time_since_epoch().count()),
+    // Unique to this process: tests running at the same time must not see each other
+    .name = std::format("host_raw_pub_sub_test_{}", ::getpid()),
     .type_name = "byte",
   };
 
