@@ -2,13 +2,7 @@
 # Copyright (C) 2023 GRAPE Contributors
 # =================================================================================================
 
-define_module_example(NAME mpscq_example SOURCES mpscq_example.cpp)
 define_module_example(NAME spmcq_example SOURCES spmcq_example.cpp)
-
-define_module_bench(
-  NAME mpscq_bench
-  SOURCES mpscq_bench.cpp
-  PUBLIC_LINK_LIBS "")
 
 define_module_bench(
   NAME spmcq_bench

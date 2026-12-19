@@ -2,8 +2,7 @@
 # Copyright (C) 2023 GRAPE Contributors
 # =================================================================================================
 
-define_module_test(NAME tests SOURCES mpscq_tests.cpp mutex_tests.cpp spmcq_tests.cpp
-                                      thread_tests.cpp)
+define_module_test(NAME tests SOURCES mutex_tests.cpp spmcq_tests.cpp thread_tests.cpp)
 
 if(ENABLE_RTSAN)
   add_executable(grape_realtime_rtsan_probe EXCLUDE_FROM_ALL rtsan_probe.cpp)
