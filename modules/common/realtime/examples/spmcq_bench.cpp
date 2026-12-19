@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <benchmark/benchmark.h>
+#include <unistd.h>
 
 #include "grape/realtime/spmcq.h"
 
@@ -20,20 +21,20 @@ using grape::spmcq::Reader;
 using grape::spmcq::Writer;
 
 //-------------------------------------------------------------------------------------------------
+/// Unique to this process and benchmark, so that no run meets a ring of another, running or
+/// interrupted
 auto uniqueShmName() -> std::string {
   static std::atomic<std::uint32_t> counter{ 0 };
-  return std::format("spmcq_bench_{}", counter.fetch_add(1, std::memory_order_relaxed));
+  return std::format("spmcq_bench_{}_{}", ::getpid(),
+                     counter.fetch_add(1, std::memory_order_relaxed));
 }
 
 //-------------------------------------------------------------------------------------------------
-/// A ring name, removed when this goes out of scope: rings outlive their writers. Declare it
-/// before the writer. Names repeat from run to run, so a ring left by an interrupted run is removed
-/// first: a new writer would otherwise continue it, and its readers start on stale frames.
+/// A unique ring name, removed when this goes out of scope: rings outlive their writers. Declare it
+/// before the writer.
 struct BenchRing {
   std::string name = uniqueShmName();
-  BenchRing() {
-    std::ignore = Writer::remove(name);
-  }
+  BenchRing() = default;
   ~BenchRing() {
     std::ignore = Writer::remove(name);
   }
