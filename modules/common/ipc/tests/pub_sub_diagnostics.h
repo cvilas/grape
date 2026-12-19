@@ -28,18 +28,27 @@ namespace grape::ipc::test {
 class MatchLog {
 public:
   void record(const Match& match) {
-    const auto index = count_.fetch_add(1);
+    const auto index = count_.fetch_add(1, std::memory_order_relaxed);
     if (index < CAPACITY) {
-      events_.at(index).store(Event{ .id = match.remote_entity.id, .status = match.status });
+      auto& slot = slots_.at(index);
+      slot.id.store(match.remote_entity.id, std::memory_order_relaxed);
+      // Written last: a reader that sees the status sees the id
+      slot.status.store(static_cast<std::uint8_t>(match.status) + 1U, std::memory_order_release);
     }
   }
 
   [[nodiscard]] auto str() const -> std::string {
-    const auto count = count_.load();
+    const auto count = count_.load(std::memory_order_relaxed);
     auto out = std::string{};
     for (auto i = 0UZ; i < std::min(count, CAPACITY); ++i) {
-      const auto event = events_.at(i).load();
-      out += std::format("\n  {} {:#x}", toString(event.status), event.id);
+      const auto& slot = slots_.at(i);
+      const auto status = slot.status.load(std::memory_order_acquire);
+      if (status == PENDING) {
+        out += "\n  (event being recorded)";
+      } else {
+        out += std::format("\n  {} {:#x}", toString(static_cast<Match::Status>(status - 1U)),
+                           slot.id.load(std::memory_order_relaxed));
+      }
     }
     if (count > CAPACITY) {
       out += std::format("\n  ... and {} more", count - CAPACITY);
@@ -48,12 +57,16 @@ public:
   }
 
 private:
-  struct Event {
-    std::uint64_t id{};
-    Match::Status status{};
-  };
   static constexpr auto CAPACITY = 16UZ;
-  std::array<std::atomic<Event>, CAPACITY> events_{};
+  static constexpr auto PENDING = std::uint8_t{ 0 };  //!< status is stored as Match::Status + 1
+  struct Slot {
+    std::atomic_uint64_t id{ 0 };
+    std::atomic_uint8_t status{ PENDING };
+  };
+  static_assert(std::atomic_uint64_t::is_always_lock_free);
+  static_assert(std::atomic_uint8_t::is_always_lock_free);
+  static_assert(std::atomic_size_t::is_always_lock_free);
+  std::array<Slot, CAPACITY> slots_{};
   std::atomic_size_t count_{ 0 };
 };
 
