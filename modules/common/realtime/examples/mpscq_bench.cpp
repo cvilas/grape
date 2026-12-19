@@ -2,60 +2,73 @@
 // Copyright (C) 2018 GRAPE Contributors
 //=================================================================================================
 
+// Throughput of MPSCQueue at each end, with the producer and the consumer on different threads.
+// The thread at the other end runs as fast as it can, so the end being timed is the bottleneck.
+
 #include <array>
-#include <stdexcept>
+#include <stop_token>
+#include <thread>
+#include <tuple>
 
 #include <benchmark/benchmark.h>
 
 #include "grape/realtime/mpsc_queue.h"
 
 namespace {
+
 struct Item {
   static constexpr auto DATA_SIZE = 1024U;
   std::array<std::byte, DATA_SIZE> data;
 };
 
+constexpr auto CAPACITY = 256U;
+
 //-------------------------------------------------------------------------------------------------
+// Items pushed per second, with a consumer popping on another thread
+template <typename T>
 void bmMpscqPush(benchmark::State& state) {
-  const auto capacity = static_cast<std::size_t>(state.max_iterations);
-  auto queue = grape::realtime::MPSCQueue<Item>(capacity);
+  auto queue = grape::realtime::MPSCQueue<T>(CAPACITY);
+  const auto consumer = std::jthread([&queue](const std::stop_token& stop) -> void {
+    while (not stop.stop_requested()) {
+      std::ignore = queue.tryPop();
+    }
+  });
 
   for (const auto st : state) {
     (void)st;
-    if (not queue.tryPush(Item{})) {
-      throw std::runtime_error("tryPush failed");
+    while (not queue.tryPush(T{})) {
     }
-    benchmark::ClobberMemory();
   }
+  state.SetItemsProcessed(state.iterations());
 }
 
 //-------------------------------------------------------------------------------------------------
+// Items popped per second, with a producer pushing on another thread
+template <typename T>
 void bmMpscqPop(benchmark::State& state) {
-  const auto capacity = static_cast<std::size_t>(state.max_iterations);
-  auto queue = grape::realtime::MPSCQueue<Item>(capacity);
-
-  // fill the queue
-  for (auto i = 0UZ; i < capacity; ++i) {
-    if (not queue.tryPush(Item{})) {
-      throw std::runtime_error("tryPush failed");
+  auto queue = grape::realtime::MPSCQueue<T>(CAPACITY);
+  const auto producer = std::jthread([&queue](const std::stop_token& stop) -> void {
+    while (not stop.stop_requested()) {
+      std::ignore = queue.tryPush(T{});
     }
-  }
+  });
 
   for (const auto st : state) {
     (void)st;
     auto item = queue.tryPop();
-    benchmark::DoNotOptimize(item);
-    if (not item.has_value()) {
-      throw std::runtime_error("tryPop failed");
+    while (not item.has_value()) {
+      item = queue.tryPop();
     }
-    benchmark::ClobberMemory();
+    benchmark::DoNotOptimize(item);
   }
+  state.SetItemsProcessed(state.iterations());
 }
 
-constexpr auto MAX_ITERATIONS = 1000000U;
+BENCHMARK(bmMpscqPush<int>)->UseRealTime();
+BENCHMARK(bmMpscqPush<Item>)->UseRealTime();
+BENCHMARK(bmMpscqPop<int>)->UseRealTime();
+BENCHMARK(bmMpscqPop<Item>)->UseRealTime();
 
-BENCHMARK(bmMpscqPush)->Iterations(MAX_ITERATIONS);
-BENCHMARK(bmMpscqPop)->Iterations(MAX_ITERATIONS);
 }  // namespace
 
 BENCHMARK_MAIN();
