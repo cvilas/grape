@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.1](https://github.com/cvilas/grape/compare/v1.1.0...v1.1.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **serdes:** encodes bool as one byte under C++26 span rules ([5732b4d](https://github.com/cvilas/grape/commit/5732b4dee79bfcb8741c84b1c2471733d8ddc9bf))
+
+
+### Performance Improvements
+
+* **base:** reimplements FIFOBuffer using Dmitry Vyukov's algorithm ([#438](https://github.com/cvilas/grape/issues/438)) ([930693b](https://github.com/cvilas/grape/commit/930693bedd0e2c2874c23523702777c33f116aca))
+
 ## [1.1.0](https://github.com/cvilas/grape/compare/v1.0.0...v1.1.0) (2026-12-12)
 
 
