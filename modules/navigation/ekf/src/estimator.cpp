@@ -141,9 +141,12 @@ Estimator::Estimator(const Config& config)
 
 //-------------------------------------------------------------------------------------------------
 auto Estimator::push(const ImuSample& sample) -> bool {
-  if (!isUsable(sample)) {
+  // Raw samples must advance in time before they are accumulated: a repeated one would add its
+  // motion twice to a filter period, which would not otherwise notice
+  if (!isUsable(sample) || (last_imu_time_ && (sample.time <= *last_imu_time_))) {
     return false;
   }
+  last_imu_time_ = sample.time;
   const auto filter_sample = down_sampler_.push(sample, state_.gyro_bias);
   if (!filter_sample) {
     extendOutput();  // the period is not complete, but the output follows every raw sample
@@ -220,7 +223,7 @@ auto Estimator::estimate() const -> std::optional<Estimate> {
 }
 
 //-------------------------------------------------------------------------------------------------
-void Estimator::step(const ImuSample& imu) {
+void Estimator::step(const ImuDownSampler::Sample& imu) {
   status_.fusion_time = imu.time;
   if (status_.phase == Phase::Aligning) {
     align(imu);
@@ -228,7 +231,8 @@ void Estimator::step(const ImuSample& imu) {
   }
 
   // Prediction: covariance first, because F is evaluated at the state at the start of the interval
-  covariance_ = predictCovariance(covariance_, state_, imu, config_.process_noise);
+  covariance_ =
+      predictCovariance(covariance_, state_, imu, config_.process_noise, imu.gyro_bias_jacobians);
   state_ = predictState(state_, imu);
   angular_rate_ = (imu.delta_angle.coordinates() / imu.delta_time.count()) - state_.gyro_bias;
   // Offsets of non-reference height sources drift; the reference's is fixed by definition

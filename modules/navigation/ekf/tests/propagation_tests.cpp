@@ -2,12 +2,16 @@
 // Copyright (C) 2026 GRAPE Contributors
 //=================================================================================================
 
+#include <chrono>
 #include <cmath>
+#include <optional>
 #include <random>
+#include <utility>
 
 #include "catch2/catch_approx.hpp"
 #include "catch2/catch_test_macros.hpp"
 #include "grape/ekf/geodesy.h"
+#include "grape/ekf/imu_down_sampler.h"
 #include "grape/ekf/propagation.h"
 #include "grape/ekf/state.h"
 #include "test_helpers.h"
@@ -114,6 +118,51 @@ TEST_CASE("Transition matrix matches finite differences of the state prediction"
     const auto plus = ekf::difference(ekf::predictState(ekf::inject(state, error), imu), nominal);
     const auto minus =
         ekf::difference(ekf::predictState(ekf::inject(state, error * -1.), imu), nominal);
+    const auto numeric = (plus - minus) / (2. * EPS);
+    for (auto row = 0UZ; row < ekf::state::SIZE; ++row) {
+      INFO("F(" << row << ", " << col << ")");
+      CHECK(f_mat(row, col) == Approx(numeric(row)).margin(1e-6));
+    }
+  }
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Transition matrix matches finite differences of down-sampling and prediction",
+          "[ekf][propagation]") {
+  // The down-sampler rotates raw velocity increments with the gyro bias estimate, so a filter-rate
+  // sample depends on the state too. F must be the Jacobian of the whole pipeline: raw samples ->
+  // ImuDownSampler (with the state's gyro bias) -> predictState().
+  static constexpr auto RAW_DT = ekf::Seconds{ 0.0025 };
+  const auto raw = [](int index) {
+    const auto step = static_cast<double>(index);
+    return ekf::ImuSample{
+      .time = ekf::Timestamp{} + std::chrono::microseconds{ 2500 * (index + 1) },
+      .delta_time = RAW_DT,
+      .delta_angle = linalg::Vector3<ekf::Body>{ Vec3{ 0.02, -0.01 * step, 0.03 } *
+                                                 (RAW_DT.count() / PERIOD.count()) },
+      .delta_velocity =
+          linalg::Vector3<ekf::Body>{ Vec3{ 0.5, -0.3 + (0.1 * step), -9.6 } * RAW_DT.count() },
+    };
+  };
+  const auto pipeline = [&raw](const ekf::NominalState& state) {
+    auto down_sampler = ekf::ImuDownSampler{ PERIOD };
+    auto out = std::optional<ekf::ImuDownSampler::Sample>{};
+    for (auto index = 0; index < 4; ++index) {
+      out = down_sampler.push(raw(index), state.gyro_bias);
+    }
+    REQUIRE(out.has_value());
+    return std::pair{ ekf::predictState(state, *out), *out };
+  };
+
+  const auto state = ekf::test::typicalState();
+  const auto [nominal, sample] = pipeline(state);
+  const auto f_mat = ekf::transitionMatrix(state, sample, sample.gyro_bias_jacobians);
+  static constexpr auto EPS = 1e-3;
+  for (auto col = 0UZ; col < ekf::state::SIZE; ++col) {
+    auto error = ekf::StateVector{};
+    error(col) = EPS;
+    const auto plus = ekf::difference(pipeline(ekf::inject(state, error)).first, nominal);
+    const auto minus = ekf::difference(pipeline(ekf::inject(state, error * -1.)).first, nominal);
     const auto numeric = (plus - minus) / (2. * EPS);
     for (auto row = 0UZ; row < ekf::state::SIZE; ++row) {
       INFO("F(" << row << ", " << col << ")");

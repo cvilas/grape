@@ -283,22 +283,29 @@ state ([`transitionMatrix()`](../src/propagation.cpp)). Substitute `x_true = x �
 equations above and keep first-order terms. For attitude, with `C_true = Exp(δθ) C`:
 
 ```text
-δθ' = (I - [ω_ie + ω_en]x dt) δθ - C_nb(mid) δb_g dt
+δθ' = (I - [ω_ie + ω_en]x dt) δθ + C_nb Exp(Δθ') A δb_g
 ```
 
-A gyro bias error turns the body, so it appears in NED through `C_nb`. Taken at mid-interval,
-`C_nb Exp(Δθ'/2)`, this matches `predictState()` to second order.
+A gyro bias error turns the body's rotation over the interval from `Exp(Δθ')` to
+`Exp(Δθ') Exp(A δb_g)`. For one raw sample `A = -J_r(Δθ') dt`, with `J_r` the right Jacobian of
+SO(3). A down-sampled sample composed many raw rotations, each with the bias removed, so the
+down-sampler accumulates its own `A` as it composes them.
 
 For velocity, the specific force rotated by a wrong attitude is wrong by `Exp(δθ) C Δv - C Δv
 ≈ δθ x (C Δv) = -[C Δv]x δθ`:
 
 ```text
 δv' = δv - [C_nb Δv']x δθ - [2 ω_ie + ω_en]x δv dt - C_nb(mid) δb_a dt
-       - C_nb(mid) [b_a]x δb_g dt²/2
+       - C_nb(mid) [b_a]x δb_g dt²/2 + C_nb S δb_g
 ```
 
-The last term is small: a gyro bias error also turns the frame through which the accelerometer
-bias acts.
+The last two terms couple the gyro bias into velocity. A gyro bias error turns the frame through
+which the accelerometer bias acts, which is small. It also turns the rotations with which the
+down-sampler combined the raw velocity increments: it accumulates
+`S = -Σ C_k [Δv_k]x A_k` as it goes. At rest at 400 Hz into 100 Hz, `S` is about
+`g x 3.75e-5 s²`, comparable to the tilt a bias error makes within one period. The test
+"Transition matrix matches finite differences of down-sampling and prediction" checks `F` against
+the whole pipeline, raw samples to prediction.
 
 The term `-[C Δv]x δθ` is the most important coupling in inertial navigation. At rest,
 `C Δv ≈ [0, 0, -g dt]`, so a tilt error makes a horizontal velocity error grow at `g δθ`. This is

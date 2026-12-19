@@ -286,6 +286,52 @@ TEST_CASE("The estimate follows every raw IMU sample, not only filter periods",
 }
 
 //-------------------------------------------------------------------------------------------------
+TEST_CASE("A repeated raw IMU sample is dropped", "[ekf][estimator]") {
+  // 400 Hz IMU into a 100 Hz filter: a repeat would add its motion to a filter period twice, and
+  // only the filter period's time would be checked. Every IMU sample is pushed twice to one
+  // estimator: it must estimate exactly as one that saw each once.
+  const auto sim_config = ekf::SimulationConfig{};
+  const auto config = ekf::test::matchingConfig(sim_config);
+  REQUIRE(sim_config.imu_period < config.imu.filter_period);
+  auto sim = ekf::Simulator{ sim_config };
+  auto once = ekf::Estimator::create(config);
+  auto twice = ekf::Estimator::create(config);
+  REQUIRE(once.has_value());
+  REQUIRE(twice.has_value());
+  const auto push = [&once, &twice](const auto& sample) {
+    once->push(sample);
+    twice->push(sample);
+  };
+  while (ekf::Seconds{ sim.time() - ekf::Simulator::startTime() }.count() < 20.) {
+    const auto samples = sim.next();
+    if (samples.gnss) {
+      push(*samples.gnss);
+    }
+    if (samples.gnss_heading) {
+      push(*samples.gnss_heading);
+    }
+    if (samples.baro) {
+      push(*samples.baro);
+    }
+    if (samples.mag) {
+      push(*samples.mag);
+    }
+    static_cast<void>(once->push(samples.imu));
+    static_cast<void>(twice->push(samples.imu));
+    CHECK_FALSE(twice->push(samples.imu));
+  }
+  const auto expected = once->estimate();
+  const auto actual = twice->estimate();
+  REQUIRE(expected.has_value());
+  REQUIRE(actual.has_value());
+  // NOLINTBEGIN(bugprone-unchecked-optional-access)
+  CHECK(actual->time == expected->time);
+  ekf::test::checkNear(actual->velocity.coordinates(), expected->velocity.coordinates(), 0.);
+  ekf::test::checkNear(ekf::displacementNed(expected->position, actual->position), Vec3{}, 0.);
+  // NOLINTEND(bugprone-unchecked-optional-access)
+}
+
+//-------------------------------------------------------------------------------------------------
 TEST_CASE("Samples with values that are not finite are dropped", "[ekf][estimator]") {
   const auto sim = ekf::SimulationConfig{};
   const auto est =
