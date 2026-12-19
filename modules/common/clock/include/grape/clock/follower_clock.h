@@ -40,7 +40,8 @@ struct FollowerClock {
   /// @return Current timestamp
   [[nodiscard]] auto now() const noexcept -> FollowerClock::TimePoint;
 
-  /// sleep until a given time point or interrupt
+  /// Sleep until the clock reaches a given time point
+  /// @note Returns early if the broadcaster stops ticking, 0.5 to 1 s after its last tick
   void sleepUntil(const FollowerClock::TimePoint& tp) const;
 
   /// sleep for a given duration
