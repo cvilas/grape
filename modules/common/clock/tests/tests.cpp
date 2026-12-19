@@ -185,41 +185,62 @@ TEST_CASE("Waiting for the next tick times out if none arrives", "[clock]") {
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Followers sleeping until different times each wake at their own time", "[clock]") {
+  // Followers holding a deadline slot are woken only by the tick that reaches their deadline;
+  // otherwise they look again only when the stall timer expires, after 500 ms. So each must wake
+  // well within that of its tick, or the deadline wakes are not working and stall polling is
+  // rescuing it. Each must also sleep on until its tick is posted, however many come first.
   using namespace std::chrono_literals;
   using grape::clock::FollowerClock;
+  using SteadyTime = std::chrono::steady_clock::time_point;
   static constexpr auto NUM_FOLLOWERS = 40UZ;  // more than the deadline slots in shared memory
   static constexpr auto TICK = std::chrono::milliseconds(1);
+  static constexpr auto MAX_WAKE_LATENCY = 250ms;  // half the stall timeout
   static constexpr auto TEST_TIMEOUT = 10s;
   const auto name = uniqueClockName("deadlines");
   auto broadcaster = grape::clock::ClockBroadcaster({ .name = name });
 
-  // follower i sleeps until (i + 1) ticks, and records the time it woke
+  // follower i sleeps until (i + 1) ticks, and records the clock time and the steady time it woke
   auto woke_at = std::vector<std::int64_t>(NUM_FOLLOWERS, -1);
+  auto woke_when = std::vector<SteadyTime>(NUM_FOLLOWERS);
+  auto num_started = std::atomic_size_t{ 0 };
   auto num_woken = std::atomic_size_t{ 0 };
   auto followers = std::vector<std::jthread>{};
   for (auto i = 0UZ; i < NUM_FOLLOWERS; ++i) {
     followers.emplace_back([&, i] {
       const auto clock = FollowerClock(name);
+      ++num_started;
       clock.sleepUntil(FollowerClock::TimePoint{ TICK * (i + 1) });
+      woke_when.at(i) = std::chrono::steady_clock::now();
       woke_at.at(i) = FollowerClock::toNanos(clock.now());
       ++num_woken;
     });
   }
 
-  // let the followers go to sleep, then advance time one tick per millisecond until all wake
+  // let every follower go to sleep, then advance time one tick per millisecond until all wake
   const auto give_up = std::chrono::steady_clock::now() + TEST_TIMEOUT;
-  std::this_thread::sleep_for(100ms);
+  while ((num_started < NUM_FOLLOWERS) and (std::chrono::steady_clock::now() < give_up)) {
+    std::this_thread::sleep_for(1ms);
+  }
+  REQUIRE(num_started == NUM_FOLLOWERS);
+  std::this_thread::sleep_for(100ms);  // from starting to sleeping takes microseconds
+  REQUIRE(num_woken == 0);
+
+  auto posted_when = std::vector<SteadyTime>{};  // tick k reaches follower k's deadline
   auto now = FollowerClock::TimePoint{};
   while ((num_woken < NUM_FOLLOWERS) and (std::chrono::steady_clock::now() < give_up)) {
     now += TICK;
+    posted_when.push_back(std::chrono::steady_clock::now());
     broadcaster.post(now);
     std::this_thread::sleep_for(1ms);
   }
   REQUIRE(num_woken == NUM_FOLLOWERS);
   followers.clear();
+  REQUIRE(posted_when.size() >= NUM_FOLLOWERS);
   for (auto i = 0UZ; i < NUM_FOLLOWERS; ++i) {
     CAPTURE(i);
     REQUIRE(woke_at.at(i) >= FollowerClock::toNanos(FollowerClock::TimePoint{ TICK * (i + 1) }));
+    REQUIRE(woke_when.at(i) >= posted_when.at(i));
+    REQUIRE(woke_when.at(i) - posted_when.at(i) < MAX_WAKE_LATENCY);
   }
 }
 
