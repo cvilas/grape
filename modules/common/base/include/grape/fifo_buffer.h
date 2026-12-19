@@ -4,19 +4,24 @@
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
-#include <cassert>
 #include <concepts>
 #include <cstddef>
+#include <functional>
 #include <span>
 #include <vector>
+
+#include "grape/exception.h"
 
 namespace grape {
 
 //=================================================================================================
 /// Lock-free, non-blocking, multi-producer-single-consumer in-place modifiable raw FIFO buffer
 ///
-class FIFOBuffer {
+/// Implementation follows Dmitry Vyukov's bounded MPMC queue, specialised for a single consumer. 
+///
+class FIFOBuffer {  // NOLINT(clang-analyzer-optin.performance.Padding)
 public:
   /// Buffer configuration options
   struct Config {
@@ -25,7 +30,7 @@ public:
   };
 
   /// Construct a buffer with the specified options
-  explicit constexpr FIFOBuffer(const Config& options);
+  explicit FIFOBuffer(const Config& options);
 
   /// Attempt to write a frame in-place without blocking.
   /// @param func Writing function: `void(std::span<std::byte>)`
@@ -45,77 +50,92 @@ public:
   [[nodiscard]] auto count() const noexcept -> std::size_t;
 
 private:
+  /// Fixed rather than std::hardware_destructive_interference_size, which may vary the ABI. 128
+  /// bytes is the line size on Apple silicon, and x86 prefetches lines in pairs.
+  static constexpr auto CACHE_LINE = 128UZ;
   static_assert(std::atomic_size_t::is_always_lock_free);
+
+  [[nodiscard]] auto frame(std::size_t slot) -> std::span<std::byte> {
+    return std::span{ frames_ }.subspan(slot * config_.frame_length, config_.frame_length);
+  }
+
+  // A write position p goes to slot p % num_frames. The slot's sequence number is p while the slot
+  // is free for that write, and p + 1 once the frame is written and can be read. Sequence numbers
+  // are packed, so that one cache line transfer between threads serves many frames.
   Config config_;
-  std::atomic_size_t count_{ 0 };
-  std::atomic_size_t head_{ 0 };
-  std::size_t tail_{ 0 };
-  std::vector<std::atomic_flag> is_readable_;
-  std::vector<std::byte> buffer_;
+  std::vector<std::atomic_size_t> sequences_;
+  std::vector<std::byte> frames_;
+
+  alignas(CACHE_LINE) std::atomic_size_t head_{ 0 };  //!< next position to write, by producers
+  alignas(CACHE_LINE) std::atomic_size_t tail_{ 0 };  //!< next position to read, by the consumer
+  std::size_t tail_slot_{ 0 };  //!< tail_ % num_frames, kept by the consumer (see visitToRead)
 };
 
 //-------------------------------------------------------------------------------------------------
-constexpr FIFOBuffer::FIFOBuffer(const Config& options)
+inline FIFOBuffer::FIFOBuffer(const Config& options)
   : config_(options)
-  , is_readable_(config_.num_frames)
-  , buffer_(config_.num_frames * config_.frame_length) {
+  , sequences_(options.num_frames)
+  , frames_(options.num_frames * options.frame_length) {
+  if (options.num_frames == 0) {
+    panic("FIFOBuffer requires at least one frame");
+  }
+  for (auto slot = 0UZ; slot < options.num_frames; ++slot) {
+    sequences_.at(slot).store(slot, std::memory_order_relaxed);
+  }
 }
 
 //-------------------------------------------------------------------------------------------------
 template <std::invocable<std::span<std::byte>> F>
 auto FIFOBuffer::visitToWrite(F&& func) -> bool {
-  auto count = count_.load(std::memory_order_relaxed);
-  while (count < config_.num_frames) {
-    if (count_.compare_exchange_weak(count, count + 1, std::memory_order_acquire)) {
-      break;
+  auto position = head_.load(std::memory_order_relaxed);
+  auto slot = 0UZ;
+  while (true) {
+    slot = position % config_.num_frames;
+    const auto seq = sequences_.at(slot).load(std::memory_order_acquire);
+    if (seq == position) {
+      // slot is free in this lap: claim it
+      if (head_.compare_exchange_weak(position, position + 1, std::memory_order_relaxed)) {
+        break;
+      }
+    } else if (seq < position) {
+      // slot still holds the frame from the previous lap: buffer is full
+      return false;
+    } else {
+      // another producer claimed the slot first
+      position = head_.load(std::memory_order_relaxed);
     }
   }
-  if (count >= config_.num_frames) {
-    return false;
-  }
 
-  // increment head, giving 'exclusive' access to that element until readability flag is set
-  const auto head = head_.fetch_add(1, std::memory_order_acquire) % config_.num_frames;
-  auto& readability_flag = is_readable_.at(head);
-  assert(not readability_flag.test(std::memory_order_acquire));
-
-  // write frame
-  const auto frame_offset = head * config_.frame_length;
-  const auto frame_start = std::next(std::begin(buffer_), static_cast<std::int64_t>(frame_offset));
-  std::forward<F>(func)(std::span{ frame_start, config_.frame_length });
-  readability_flag.test_and_set(std::memory_order_release);
-
+  std::invoke(std::forward<F>(func), frame(slot));
+  sequences_.at(slot).store(position + 1, std::memory_order_release);
   return true;
 }
 
 //-------------------------------------------------------------------------------------------------
 template <std::invocable<std::span<const std::byte>> F>
 auto FIFOBuffer::visitToRead(F&& func) -> bool {
-  auto& readability_flag = is_readable_.at(tail_);
-  if (not readability_flag.test(std::memory_order_acquire)) {
-    // A thread could still be writing to this location
+  // The slot is tracked separately rather than computed from tail_, so that the sequence number
+  // load does not wait on tail_. This is several times faster when threads are on different cores.
+  const auto position = tail_.load(std::memory_order_relaxed);
+  auto& seq = sequences_.at(tail_slot_);
+  if (seq.load(std::memory_order_acquire) != position + 1) {
+    // empty, or a producer is still writing the frame
     return false;
   }
 
-  // read frame
-  const auto frame_offset = tail_ * config_.frame_length;
-  const auto frame_start = std::next(std::begin(buffer_), static_cast<std::int64_t>(frame_offset));
-  std::forward<F>(func)(std::span{ frame_start, config_.frame_length });
-  readability_flag.clear(std::memory_order_release);
-
-  if (++tail_ >= config_.num_frames) {
-    tail_ = 0;
-  }
-
-  [[maybe_unused]] const auto count = count_.fetch_sub(1, std::memory_order_release);
-  assert(count > 0);
-
+  std::invoke(std::forward<F>(func), std::span<const std::byte>{ frame(tail_slot_) });
+  seq.store(position + config_.num_frames, std::memory_order_release);
+  tail_.store(position + 1, std::memory_order_release);
+  tail_slot_ = (tail_slot_ + 1 == config_.num_frames) ? 0 : tail_slot_ + 1;
   return true;
 }
 
 //-------------------------------------------------------------------------------------------------
 inline auto FIFOBuffer::count() const noexcept -> std::size_t {
-  return count_.load(std::memory_order_relaxed);
+  // Load tail first, so head is not behind it. Clamp, since head may have moved on since.
+  const auto tail = tail_.load(std::memory_order_acquire);
+  const auto head = head_.load(std::memory_order_relaxed);
+  return std::min(head - tail, config_.num_frames);
 }
 
 }  // namespace grape
