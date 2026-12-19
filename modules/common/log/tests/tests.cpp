@@ -4,15 +4,20 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <functional>
+#include <iterator>
+#include <ranges>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
+#include <fcntl.h>
 #include <unistd.h>
 
 #include "catch2/catch_test_macros.hpp"
@@ -250,6 +255,69 @@ TEST_CASE("File sink failures are reported as missed records", "[log]") {
   }
   std::this_thread::sleep_for(FLUSH_PERIOD * 20);
   REQUIRE(logger.missedLogs() == NUM_MESSAGES);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Sink failure is reported once, and so is recovery", "[log]") {
+  using namespace std::chrono_literals;
+  static constexpr auto FLUSH_PERIOD = 10ms;
+
+  // Fails while told to. Only the logger's thread writes messages, and the test reads them after
+  // destroying the logger, which joins it.
+  struct FlakySink : public grape::log::Sink {
+    void write(std::span<const grape::log::Record> records) override {
+      if (failing) {
+        grape::panic("Sink failure");
+      }
+      for (const auto& record : records) {
+        messages.emplace_back(record.message.cStr());
+      }
+    }
+    std::atomic_bool failing{ true };
+    std::vector<std::string> messages;
+  };
+
+  // capture what the logger reports on standard error
+  const auto path = std::filesystem::temp_directory_path() /
+                    std::format("grape_log_stderr_test_{}.txt", ::getpid());
+  (void)std::fflush(stderr);
+  const auto stderr_fd = ::dup(STDERR_FILENO);
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
+  const auto capture_fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  REQUIRE(stderr_fd >= 0);
+  REQUIRE(capture_fd >= 0);
+  ::dup2(capture_fd, STDERR_FILENO);
+  ::close(capture_fd);
+
+  const auto sink = std::make_shared<FlakySink>();
+  auto config = grape::log::Config();
+  config.sink = sink;
+  config.flush_period = FLUSH_PERIOD;
+  config.threshold = grape::log::Severity::Debug;
+  auto logger = std::make_unique<grape::log::Logger>(std::move(config));
+  grape::log::Log(*logger, grape::log::Severity::Info, "Lost message");
+  std::this_thread::sleep_for(FLUSH_PERIOD * 20);  //!< fails on every flush
+  sink->failing = false;
+  std::this_thread::sleep_for(FLUSH_PERIOD * 20);  //!< recovers
+  logger.reset();
+
+  (void)std::fflush(stderr);
+  ::dup2(stderr_fd, STDERR_FILENO);
+  ::close(stderr_fd);
+  auto file = std::ifstream(path);
+  const auto report = std::string(std::istreambuf_iterator<char>(file), {});
+  std::filesystem::remove(path);
+
+  static constexpr auto FAILED = std::string_view("Log sink failed");
+  static constexpr auto RECOVERED = std::string_view("Log sink recovered");
+  const auto count = [&report](std::string_view text) {
+    return std::ranges::distance(std::views::split(report, text)) - 1;
+  };
+  REQUIRE(count(FAILED) == 1);
+  REQUIRE(count("Exception: Sink failure") == 1);
+  REQUIRE(count(RECOVERED) == 1);
+  REQUIRE(report.find(FAILED) < report.find(RECOVERED));
+  REQUIRE(sink->messages == std::vector<std::string>{ "1 records missed" });
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)

@@ -25,6 +25,7 @@ namespace grape::log {
 
 struct Logger::Backend {
   std::uint32_t missed_logs{ 0 };
+  bool sink_failing{ false };  //!< failures are reported once, until the sink writes again
   std::size_t max_batch_size{ 0 };
   std::vector<Record> batch;  //!< reused across flushes, with room for the missed-logs record
   std::mutex wait_mutex;
@@ -98,6 +99,10 @@ void Logger::flush() noexcept {
 
       if (config_.sink != nullptr and not batch.empty()) {
         config_.sink->write(batch);
+        if (backend_->sink_failing) {
+          backend_->sink_failing = false;
+          (void)std::fputs("Log sink recovered\n", stderr);
+        }
       }
       backend_->missed_logs = missed_logs;
       num_unwritten = 0;
@@ -105,8 +110,12 @@ void Logger::flush() noexcept {
   } catch (...) {
     // count the batch as missed, so the next flush reports it along with any earlier misses
     missed_logs_.fetch_add(static_cast<std::uint32_t>(num_unwritten), std::memory_order_relaxed);
-    (void)std::fputs("Ignored exception in Logger::flush()", stderr);
-    grape::Exception::print();
+    if (not backend_->sink_failing) {
+      backend_->sink_failing = true;
+      (void)std::fputs("Log sink failed. Repeats are not reported until it recovers.", stderr);
+      grape::Exception::print();
+      (void)std::fputs("\n", stderr);
+    }
   }
 }
 }  // namespace grape::log
