@@ -6,10 +6,12 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <limits>
 #include <thread>
 #include <vector>
 
 #include "catch2/catch_test_macros.hpp"
+#include "grape/exception.h"
 #include "grape/fifo_buffer.h"
 
 namespace {
@@ -72,6 +74,27 @@ TEST_CASE("Attempt to read from an empty buffer should fail", "[FIFOBuffer]") {
     // Attempting to read from an empty buffer
   }));
   REQUIRE(buffer.count() == 0);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("A buffer without frames is rejected", "[FIFOBuffer]") {
+  constexpr grape::FIFOBuffer::Config CONFIG{ .frame_length = 64U, .num_frames = 0U };
+  REQUIRE_THROWS_AS(grape::FIFOBuffer(CONFIG), grape::Exception);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("A buffer with overflowing storage size is rejected", "[FIFOBuffer]") {
+  const auto oversized_frame = grape::FIFOBuffer::Config{
+    .frame_length = std::numeric_limits<std::size_t>::max(),
+    .num_frames = 1U,
+  };
+  REQUIRE_THROWS_AS(grape::FIFOBuffer(oversized_frame), grape::Exception);
+
+  const auto too_many_frames = grape::FIFOBuffer::Config{
+    .frame_length = 1U,
+    .num_frames = std::numeric_limits<std::size_t>::max(),
+  };
+  REQUIRE_THROWS_AS(grape::FIFOBuffer(too_many_frames), grape::Exception);
 }
 
 //-------------------------------------------------------------------------------------------------
