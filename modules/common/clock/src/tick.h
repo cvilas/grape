@@ -13,7 +13,6 @@
 #include <cstdint>
 #include <ctime>
 #include <format>
-#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -26,6 +25,7 @@
 
 #include "grape/exception.h"
 #include "grape/shared_memory.h"
+#include "grape/utils/attributes.h"
 #include "grape/utils/cpu.h"
 
 namespace grape::clock {
@@ -40,8 +40,8 @@ namespace grape::clock {
 //   that reaches its deadline. Each slot has its own futex bitset bit, so other sleepers stay
 //   asleep. When every slot is taken, it wakes on every tick instead.
 // A follower registers before it reads count_, and post() changes count_ before it looks for
-// registrations. With sequentially consistent operations, either post() sees the follower, or the
-// follower sees the new count and doesn't sleep.
+// registrations. Operations are sequentially consistent unless marked otherwise, so either post()
+// sees the follower, or the follower sees the new count and doesn't sleep.
 //
 // A follower that dies while registered leaves its registration behind until the broadcaster
 // recreates the shared memory: its slot stays taken, and a leftover any_tick_waiters_ count makes
@@ -73,10 +73,8 @@ public:
 private:
   static constexpr auto NUM_SLOTS = 31U;                 // futex bitset bits 0 to 30
   static constexpr auto ANY_TICK_BIT = 1U << NUM_SLOTS;  // futex bitset bit 31
-  static constexpr auto UNUSED = std::numeric_limits<std::int64_t>::max();
 
-  [[nodiscard]] auto claimSlot() -> std::optional<unsigned>;
-  void releaseSlot(unsigned slot);
+  class Registration;
 
   // Sleep while count_ equals seen. @return false if until passed first
   [[nodiscard]] auto sleep(std::uint32_t seen, std::uint32_t bits,
@@ -157,15 +155,15 @@ inline auto Tick::get() const -> std::int64_t {
 inline void Tick::post(std::int64_t nanos) {
   const auto prev = nanos_.load(std::memory_order_relaxed);  // the broadcaster is the only writer
   nanos_.store(nanos, std::memory_order_relaxed);  // published by the release in fetch_add
-  count_.fetch_add(1, std::memory_order_seq_cst);
+  count_.fetch_add(1);
 
   // Wake only the followers waiting for this tick. A slot is woken only by the tick that reaches
   // its deadline, so a sleeper that died costs one futile wake, not one every tick
-  auto wake_bits = (any_tick_waiters_.load(std::memory_order_seq_cst) > 0) ? ANY_TICK_BIT : 0U;
-  auto claimed = claimed_slots_.load(std::memory_order_seq_cst);
+  auto wake_bits = (any_tick_waiters_.load() > 0) ? ANY_TICK_BIT : 0U;
+  auto claimed = claimed_slots_.load();
   while (claimed != 0) {
     const auto slot = static_cast<unsigned>(std::countr_zero(claimed));
-    const auto deadline = deadlines_.at(slot).load(std::memory_order_seq_cst);
+    const auto deadline = deadlines_.at(slot).load();
     if ((prev < deadline) and (deadline <= nanos)) {
       wake_bits |= (1U << slot);
     }
@@ -185,15 +183,67 @@ inline void Tick::post(std::int64_t nanos) {
   }
 }
 
+//=================================================================================================
+// A follower's request to be woken, held while it waits: for the tick that reaches a deadline if
+// it has one and a slot is free, otherwise for every tick
+class Tick::Registration {
+public:
+  explicit Registration(Tick& tick GRAPE_LIFETIMEBOUND,
+                        std::optional<std::int64_t> deadline = std::nullopt)
+    : tick_(tick) {
+    if (deadline) {
+      slot_ = claimSlot(*deadline);
+    }
+    if (not slot_) {
+      tick_.any_tick_waiters_.fetch_add(1);
+    }
+  }
+
+  ~Registration() {
+    if (slot_) {
+      tick_.claimed_slots_.fetch_and(~bit());
+    } else {
+      tick_.any_tick_waiters_.fetch_sub(1);
+    }
+  }
+
+  /// @return the futex bitset bit that post() wakes this follower with
+  [[nodiscard]] auto bit() const -> std::uint32_t {
+    return slot_ ? (1U << *slot_) : ANY_TICK_BIT;
+  }
+
+  Registration(const Registration&) = delete;
+  Registration(Registration&&) = delete;
+  auto operator=(const Registration&) = delete;
+  auto operator=(Registration&&) = delete;
+
+private:
+  auto claimSlot(std::int64_t deadline) -> std::optional<unsigned> {
+    auto claimed = tick_.claimed_slots_.load(std::memory_order_relaxed);
+    for (;;) {
+      const auto slot = static_cast<unsigned>(std::countr_one(claimed));
+      if (slot >= NUM_SLOTS) {
+        return std::nullopt;
+      }
+      if (tick_.claimed_slots_.compare_exchange_weak(claimed, claimed | (1U << slot))) {
+        tick_.deadlines_.at(slot).store(deadline);
+        return slot;
+      }
+    }
+  }
+
+  Tick& tick_;
+  std::optional<unsigned> slot_;
+};
+
 //-------------------------------------------------------------------------------------------------
 inline auto Tick::waitForNext(std::chrono::milliseconds timeout) -> bool {
   const auto until = std::chrono::steady_clock::now() + timeout;
-  any_tick_waiters_.fetch_add(1, std::memory_order_seq_cst);
-  const auto seen = count_.load(std::memory_order_seq_cst);
-  while ((count_.load(std::memory_order_seq_cst) == seen) and sleep(seen, ANY_TICK_BIT, until)) {
+  const auto registration = Registration(*this);
+  const auto seen = count_.load();
+  while ((count_.load() == seen) and sleep(seen, registration.bit(), until)) {
   }
-  any_tick_waiters_.fetch_sub(1, std::memory_order_seq_cst);
-  return count_.load(std::memory_order_seq_cst) != seen;
+  return count_.load() != seen;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -202,60 +252,22 @@ inline auto Tick::waitUntil(std::int64_t deadline, std::chrono::milliseconds sta
   if (get() >= deadline) {
     return true;
   }
-
-  // register for a wake at the deadline, or failing that, at every tick
-  const auto slot = claimSlot();
-  if (slot) {
-    deadlines_.at(*slot).store(deadline, std::memory_order_seq_cst);
-  } else {
-    any_tick_waiters_.fetch_add(1, std::memory_order_seq_cst);
-  }
-  const auto bits = slot ? (1U << *slot) : ANY_TICK_BIT;
+  const auto registration = Registration(*this, deadline);
 
   // the stall timer restarts only when ticks arrive, not on signals or spurious wakes
-  auto reached = true;
-  auto seen = count_.load(std::memory_order_seq_cst);
+  auto seen = count_.load();
   auto until = std::chrono::steady_clock::now() + stall_timeout;
   while (get() < deadline) {
-    const auto timed_out = not sleep(seen, bits, until);
-    const auto count = count_.load(std::memory_order_seq_cst);
+    const auto timed_out = not sleep(seen, registration.bit(), until);
+    const auto count = count_.load();
     if (count != seen) {
       seen = count;
       until = std::chrono::steady_clock::now() + stall_timeout;
     } else if (timed_out) {
-      reached = false;
-      break;
+      return false;
     }
   }
-
-  if (slot) {
-    releaseSlot(*slot);
-  } else {
-    any_tick_waiters_.fetch_sub(1, std::memory_order_seq_cst);
-  }
-  return reached;
-}
-
-//-------------------------------------------------------------------------------------------------
-inline auto Tick::claimSlot() -> std::optional<unsigned> {
-  auto claimed = claimed_slots_.load(std::memory_order_relaxed);
-  for (;;) {
-    const auto slot = static_cast<unsigned>(std::countr_one(claimed));
-    if (slot >= NUM_SLOTS) {
-      return std::nullopt;
-    }
-    if (claimed_slots_.compare_exchange_weak(claimed, claimed | (1U << slot),
-                                             std::memory_order_seq_cst,
-                                             std::memory_order_relaxed)) {
-      return slot;
-    }
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
-inline void Tick::releaseSlot(unsigned slot) {
-  deadlines_.at(slot).store(UNUSED, std::memory_order_relaxed);
-  claimed_slots_.fetch_and(~(1U << slot), std::memory_order_seq_cst);
+  return true;
 }
 
 //-------------------------------------------------------------------------------------------------
