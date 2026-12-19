@@ -75,6 +75,30 @@ TEST_CASE("Attempt to read from an empty buffer should fail", "[FIFOBuffer]") {
 }
 
 //-------------------------------------------------------------------------------------------------
+TEST_CASE("Construction without frames should throw", "[FIFOBuffer]") {
+  REQUIRE_THROWS(grape::FIFOBuffer({ .frame_length = 64U, .num_frames = 0U }));
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Frames are intact across many laps of the buffer", "[FIFOBuffer]") {
+  constexpr grape::FIFOBuffer::Config CONFIG{ .frame_length = 100U, .num_frames = 3U };
+  constexpr auto NUM_LAPS = 10UZ;
+  grape::FIFOBuffer buffer(CONFIG);
+  for (auto i = 0UZ; i < CONFIG.num_frames * NUM_LAPS; ++i) {
+    const auto value = static_cast<std::byte>(i);
+    REQUIRE(buffer.visitToWrite([value](std::span<std::byte> frame) -> void {
+      REQUIRE(frame.size() == CONFIG.frame_length);
+      std::ranges::fill(frame, value);
+    }));
+    REQUIRE(buffer.visitToRead([value](std::span<const std::byte> frame) -> void {
+      REQUIRE(frame.size() == CONFIG.frame_length);
+      REQUIRE(std::ranges::all_of(frame, [value](std::byte byte) { return byte == value; }));
+    }));
+  }
+  REQUIRE(buffer.count() == 0);
+}
+
+//-------------------------------------------------------------------------------------------------
 TEST_CASE("Concurrent FIFO producers and consumer preserve every frame", "[FIFOBuffer]") {
   static constexpr auto NUM_PRODUCERS = 4UZ;
   static constexpr auto ITEMS_PER_PRODUCER = 2'000UZ;

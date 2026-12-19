@@ -25,10 +25,10 @@ struct Logger::Backend {
 };
 
 //-------------------------------------------------------------------------------------------------
-Logger::Logger(Config&& config)                                                       //
-  : config_(std::move(config))                                                        //
-  , queue_({ .frame_length = sizeof(Record), .num_frames = config_.queue_capacity })  //
-  , backend_(std::make_unique<Backend>()) {
+Logger::Logger(Config&& config)
+  : queue_({ .frame_length = sizeof(Record), .num_frames = config.queue_capacity })
+  , backend_(std::make_unique<Backend>())
+  , config_(std::move(config)) {
   backend_->sink_thread = std::jthread([this](const std::stop_token& st) -> auto { sinkLoop(st); });
 }
 

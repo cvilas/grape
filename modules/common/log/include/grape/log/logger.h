@@ -79,12 +79,13 @@ private:
   void sinkLoop(const std::stop_token& st) noexcept;
   void flush() noexcept;
 
-  Config config_{};
-  static_assert(std::atomic_uint32_t::is_always_lock_free);
-  std::atomic_uint32_t missed_logs_{ 0 };
+  // queue_ is cache-line aligned, so it goes first to avoid padding the members before it
   FIFOBuffer queue_;
   struct Backend;
   std::unique_ptr<Backend> backend_{ nullptr };
+  Config config_{};
+  static_assert(std::atomic_uint32_t::is_always_lock_free);
+  std::atomic_uint32_t missed_logs_{ 0 };
 };
 
 //=================================================================================================
