@@ -67,7 +67,9 @@ struct ImuSample {
 
   /// @return Sample built from a rate gyro reading (rad/s) and an accelerometer reading (m/s²),
   /// assumed constant over the interval dt. The specific force turns with the body during the
-  /// interval; resolved at the start, its integral is Exp(Δθ/2) f dt to second order.
+  /// interval; resolved at the start, its integral is Exp(Δθ/2) f dt to second order. Δθ is as
+  /// measured, gyro bias included: that tilts f by bias x dt / 2, 5 µg for 0.01 rad/s at 1 kHz.
+  /// Read rates fast, as for coning (docs/ekf_primer.md, section 5.1).
   static auto fromRates(Timestamp time, Seconds dt, const linalg::Vector3<Body>& angular_rate,
                         const linalg::Vector3<Body>& specific_force) -> ImuSample {
     static constexpr auto HALF = 0.5;
