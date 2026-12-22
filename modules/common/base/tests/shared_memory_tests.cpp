@@ -9,8 +9,14 @@
 #include <random>
 #include <thread>
 
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include "catch2/catch_test_macros.hpp"
 #include "grape/shared_memory.h"
+#include "grape/utils/scope_guard.h"
 
 namespace {
 
@@ -43,9 +49,15 @@ TEST_CASE("Basic creation and existence checks", "[SharedMemory]") {
   REQUIRE_FALSE(ShMem::create(invalid_shm_name, TEST_SHM_SIZE, ShMem::Access::ReadWrite));
 
   // Creating a zero-sized shm fails and leaves nothing behind
-  const auto zero_size_name = createUniqueShmName();
-  REQUIRE_FALSE(ShMem::create(zero_size_name, 0, ShMem::Access::ReadWrite));
-  REQUIRE_FALSE(ShMem::exists(zero_size_name));
+  const auto bad_size_name = createUniqueShmName();
+  REQUIRE_FALSE(ShMem::create(bad_size_name, 0, ShMem::Access::ReadWrite));
+  REQUIRE_FALSE(ShMem::exists(bad_size_name));
+
+  // So does asking for more memory than there is, rather than a SIGBUS when it is written
+  static constexpr auto TOO_BIG = 1UZ << 60U;
+  REQUIRE_FALSE(ShMem::create(bad_size_name, TOO_BIG, ShMem::Access::ReadWrite));
+  REQUIRE_FALSE(ShMem::own(bad_size_name, TOO_BIG));
+  REQUIRE_FALSE(ShMem::exists(bad_size_name));
 
   const auto test_shm_name = createUniqueShmName();
 
@@ -104,6 +116,73 @@ TEST_CASE("Basic write and read", "[SharedMemory]") {
   }
 
   std::ignore = ShMem::remove(test_shm_name);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("A region has one owner until it closes", "[SharedMemory]") {
+  const auto test_shm_name = createUniqueShmName();
+  const auto cleanup = grape::ScopeGuard{ [&test_shm_name] {
+    std::ignore = ShMem::remove(test_shm_name);  // also when a check fails
+  } };
+  REQUIRE_FALSE(ShMem::own(test_shm_name));  // nothing to own
+
+  auto owner = ShMem::own(test_shm_name, TEST_SHM_SIZE);
+  REQUIRE(owner.has_value());
+  REQUIRE(owner->data().size_bytes() == TEST_SHM_SIZE);
+
+  const auto observer = ShMem::open(test_shm_name, ShMem::Access::ReadOnly);
+  REQUIRE(observer.has_value());
+  REQUIRE(observer->isLocked());     // read-only regions can see the owner
+  REQUIRE_FALSE(owner->isLocked());  // a region's own lock does not count
+  REQUIRE_FALSE(ShMem::own(test_shm_name, TEST_SHM_SIZE));
+
+  owner->close();  // as when the owning process exits
+  REQUIRE_FALSE(observer->isLocked());
+  const auto next = ShMem::own(test_shm_name, TEST_SHM_SIZE / 2);
+  REQUIRE(next.has_value());
+  REQUIRE(next->data().size_bytes() == TEST_SHM_SIZE);  // an existing region keeps its size
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("An owner sizes a region its creator left empty", "[SharedMemory]") {
+  const auto test_shm_name = createUniqueShmName();
+  const auto cleanup = grape::ScopeGuard{ [&test_shm_name] {
+    std::ignore = ShMem::remove(test_shm_name);  // also when a check fails
+  } };
+  const auto fd = ::shm_open(test_shm_name.c_str(), O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
+  REQUIRE(fd >= 0);
+  ::close(fd);
+
+  REQUIRE_FALSE(ShMem::open(test_shm_name, ShMem::Access::ReadOnly));  // not until sized
+  const auto owner = ShMem::own(test_shm_name, TEST_SHM_SIZE);
+  REQUIRE(owner.has_value());
+  REQUIRE(owner->data().size_bytes() == TEST_SHM_SIZE);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("An owner unlinks its own region only", "[SharedMemory]") {
+  const auto test_shm_name = createUniqueShmName();
+  const auto cleanup = grape::ScopeGuard{ [&test_shm_name] {
+    std::ignore = ShMem::remove(test_shm_name);  // also when a check fails
+  } };
+  auto first = ShMem::own(test_shm_name, TEST_SHM_SIZE);
+  REQUIRE(first.has_value());
+  REQUIRE(first->unlink());
+  REQUIRE_FALSE(ShMem::exists(test_shm_name));
+
+  // The name goes to another region, while the first is still open and locked
+  auto second = ShMem::own(test_shm_name, TEST_SHM_SIZE);
+  REQUIRE(second.has_value());
+  REQUIRE_FALSE(first->unlink());  // must not remove the second
+  REQUIRE(ShMem::exists(test_shm_name));
+
+  // Regions opened, not owned, cannot unlink
+  auto opened = ShMem::open(test_shm_name, ShMem::Access::ReadWrite);
+  REQUIRE(opened.has_value());
+  REQUIRE_FALSE(opened->unlink());
+  REQUIRE(ShMem::exists(test_shm_name));
+
+  REQUIRE(second->unlink());
 }
 
 //-------------------------------------------------------------------------------------------------
