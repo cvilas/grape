@@ -17,7 +17,7 @@ namespace {
 // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
 
 // Compile-time checks: a failure breaks the build
-using FollowerClock = grape::clock::FollowerClock;
+using grape::clock::FollowerClock;
 
 // Clock properties
 static_assert(not FollowerClock::IS_STEADY);

@@ -24,15 +24,6 @@ constexpr auto toBytes(const char (&str)[N]) -> std::array<std::byte, N - 1> {  
   return bytes;
 }
 
-template <std::size_t N>
-constexpr auto toString(std::span<const std::byte, N> bytes) -> std::array<char, N> {
-  auto str = std::array<char, N>{};
-  for (auto i = 0UZ; i < N; ++i) {
-    str.at(i) = static_cast<char>(bytes[i]);
-  }
-  return str;
-}
-
 // OutStream: initial state, write, overflow, rewind and reset
 static_assert([] {
   grape::serdes::OutStream<10> out;

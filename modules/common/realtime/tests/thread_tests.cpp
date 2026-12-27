@@ -49,12 +49,12 @@ TEST_CASE("Stopping a thread interrupts its periodic wait", "[Thread]") {
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Thread invokes teardown exactly once after processing ends", "[Thread]") {
-  const auto ends_by_throwing = GENERATE(false
+  // Throwing from the process callback is not real-time safe, so rtsan would flag it
 #if not defined(__clang__) || not __has_feature(realtime_sanitizer)
-                                         ,
-                                         true
+  const auto ends_by_throwing = GENERATE(false, true);
+#else
+  const auto ends_by_throwing = false;
 #endif
-  );
   auto process_started = std::atomic_bool{ false };
   auto teardown_count = std::atomic_int{ 0 };
   auto config = grape::realtime::Thread::Config{};
