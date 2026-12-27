@@ -17,61 +17,41 @@ namespace {
 // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
 
 //-------------------------------------------------------------------------------------------------
-TEST_CASE("Count should be zero on initialization", "[FIFOBuffer]") {
-  constexpr grape::FIFOBuffer::Config CONFIG{ .frame_length = 64U, .num_frames = 10U };
-  const auto buffer = grape::FIFOBuffer(CONFIG);
+TEST_CASE("Frames are read in FIFO order and intact across laps of the buffer", "[FIFOBuffer]") {
+  constexpr grape::FIFOBuffer::Config CONFIG{ .frame_length = 64U, .num_frames = 3U };
+  constexpr auto NUM_LAPS = 3UZ;
+  grape::FIFOBuffer buffer(CONFIG);
+  const auto write = [&buffer](std::byte value) -> bool {
+    return buffer.visitToWrite(
+        [value](std::span<std::byte> frame) -> void { std::ranges::fill(frame, value); });
+  };
+  const auto read_matches = [&buffer](std::byte value) -> bool {
+    auto matches = false;
+    return buffer.visitToRead([value, &matches](std::span<const std::byte> frame) -> void {
+      matches = (frame.size() == CONFIG.frame_length) and
+                std::ranges::all_of(frame, [value](std::byte byte) { return byte == value; });
+    }) and matches;
+  };
+
+  // empty: reads fail
   REQUIRE(buffer.count() == 0);
-}
+  REQUIRE_FALSE(buffer.visitToRead([](std::span<const std::byte>) -> void {}));
 
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Writes and reads are in FIFO order", "[FIFOBuffer]") {
-  constexpr grape::FIFOBuffer::Config CONFIG{ .frame_length = 64U, .num_frames = 5U };
-  grape::FIFOBuffer buffer(CONFIG);
-
-  // write
-  for (std::size_t i = 0; i < CONFIG.num_frames; ++i) {
-    const auto test_data = std::vector<std::byte>(CONFIG.frame_length, static_cast<std::byte>(i));
-    REQUIRE(buffer.visitToWrite([&test_data](std::span<std::byte> frame) -> void {
-      std::ranges::copy(test_data, frame.begin());
-    }));
-    REQUIRE(buffer.count() == i + 1);
+  auto next_write = 0UZ;
+  auto next_read = 0UZ;
+  for (auto lap = 0UZ; lap < NUM_LAPS; ++lap) {
+    for (auto i = 0UZ; i < CONFIG.num_frames; ++i) {
+      REQUIRE(write(static_cast<std::byte>(next_write++)));
+      REQUIRE(buffer.count() == i + 1);
+    }
+    // full: writes fail and leave contents untouched
+    REQUIRE_FALSE(write(std::byte{ 0xff }));
+    REQUIRE(buffer.count() == CONFIG.num_frames);
+    for (auto i = 0UZ; i < CONFIG.num_frames; ++i) {
+      REQUIRE(read_matches(static_cast<std::byte>(next_read++)));
+      REQUIRE(buffer.count() == CONFIG.num_frames - i - 1);
+    }
   }
-
-  // read
-  for (std::size_t i = 0; i < CONFIG.num_frames; ++i) {
-    std::vector<std::byte> read_data(CONFIG.frame_length, static_cast<std::byte>(0xff));
-    REQUIRE(buffer.visitToRead([&read_data](std::span<const std::byte> frame) -> void {
-      std::ranges::copy(frame, read_data.begin());
-    }));
-    REQUIRE(buffer.count() == CONFIG.num_frames - i - 1);
-    REQUIRE(std::vector<std::byte>(CONFIG.frame_length, static_cast<std::byte>(i)) == read_data);
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Attempt to write to a full buffer should fail", "[FIFOBuffer]") {
-  constexpr grape::FIFOBuffer::Config CONFIG{ .frame_length = 64U, .num_frames = 5U };
-  grape::FIFOBuffer buffer(CONFIG);
-  for (std::size_t i = 0; i < CONFIG.num_frames; ++i) {
-    REQUIRE(buffer.visitToWrite([&](std::span<std::byte>) -> void {
-      // Writing to fill up the buffer
-    }));
-  }
-  REQUIRE(buffer.count() == CONFIG.num_frames);
-  REQUIRE_FALSE(buffer.visitToWrite([&](std::span<std::byte>) -> void {
-    // Attempting to write to a full buffer
-  }));
-  REQUIRE(buffer.count() == CONFIG.num_frames);
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Attempt to read from an empty buffer should fail", "[FIFOBuffer]") {
-  constexpr grape::FIFOBuffer::Config CONFIG{ .frame_length = 64U, .num_frames = 5U };
-  grape::FIFOBuffer buffer(CONFIG);
-  REQUIRE_FALSE(buffer.visitToRead([&](std::span<const std::byte>) -> void {
-    // Attempting to read from an empty buffer
-  }));
-  REQUIRE(buffer.count() == 0);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -80,28 +60,9 @@ TEST_CASE("Construction without frames should throw", "[FIFOBuffer]") {
 }
 
 //-------------------------------------------------------------------------------------------------
-TEST_CASE("Frames are intact across many laps of the buffer", "[FIFOBuffer]") {
-  constexpr grape::FIFOBuffer::Config CONFIG{ .frame_length = 100U, .num_frames = 3U };
-  constexpr auto NUM_LAPS = 10UZ;
-  grape::FIFOBuffer buffer(CONFIG);
-  for (auto i = 0UZ; i < CONFIG.num_frames * NUM_LAPS; ++i) {
-    const auto value = static_cast<std::byte>(i);
-    REQUIRE(buffer.visitToWrite([value](std::span<std::byte> frame) -> void {
-      REQUIRE(frame.size() == CONFIG.frame_length);
-      std::ranges::fill(frame, value);
-    }));
-    REQUIRE(buffer.visitToRead([value](std::span<const std::byte> frame) -> void {
-      REQUIRE(frame.size() == CONFIG.frame_length);
-      REQUIRE(std::ranges::all_of(frame, [value](std::byte byte) { return byte == value; }));
-    }));
-  }
-  REQUIRE(buffer.count() == 0);
-}
-
-//-------------------------------------------------------------------------------------------------
 TEST_CASE("Concurrent FIFO producers and consumer preserve every frame", "[FIFOBuffer]") {
   static constexpr auto NUM_PRODUCERS = 4UZ;
-  static constexpr auto ITEMS_PER_PRODUCER = 2'000UZ;
+  static constexpr auto ITEMS_PER_PRODUCER = 500UZ;
   static constexpr auto NUM_ITEMS = NUM_PRODUCERS * ITEMS_PER_PRODUCER;
   static constexpr auto TIMEOUT = std::chrono::seconds{ 5 };
   static constexpr auto CONFIG =

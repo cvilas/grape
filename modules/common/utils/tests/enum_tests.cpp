@@ -2,7 +2,10 @@
 // Copyright (C) 2024 GRAPE Contributors
 //=================================================================================================
 
-#include "catch2/catch_test_macros.hpp"
+// Compile-time tests: a failure breaks the build
+
+#include <cstdint>
+
 #include "grape/utils/enums.h"
 
 // Test-case enumeration with customised range
@@ -16,53 +19,31 @@ struct grape::enums::Range<Color> {
 };
 
 namespace {
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Enum names are extracted correctly", "[enums]") {
-  REQUIRE(grape::enums::name(Color::Red) == "Red");
-  REQUIRE(grape::enums::name(Color::Green) == "Green");
-  REQUIRE(grape::enums::name(Color::Blue) == "Blue");
-  REQUIRE(grape::enums::name(Color::Black) == "Black");
-  REQUIRE(grape::enums::name(Color::White) == "White");
-}
 
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Values outside enum range return empty string", "[enums]") {
-  // NOLINTBEGIN(clang-analyzer-optin.core.EnumCastOutOfRange)
-  REQUIRE(grape::enums::name(static_cast<Color>(-3)).empty());
-  REQUIRE(grape::enums::name(static_cast<Color>(5)).empty());
-  // NOLINTEND(clang-analyzer-optin.core.EnumCastOutOfRange)
-}
+using grape::enums::cast;
+using grape::enums::name;
 
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Invalid values within enum range return empty string", "[enums]") {
-  // NOLINTBEGIN(clang-analyzer-optin.core.EnumCastOutOfRange)
-  REQUIRE(grape::enums::name(static_cast<Color>(-1)).empty());
-  REQUIRE(grape::enums::name(static_cast<Color>(3)).empty());
-  // NOLINTEND(clang-analyzer-optin.core.EnumCastOutOfRange)
-}
+// Names of valid values
+static_assert(name(Color::Red) == "Red");
+static_assert(name(Color::Green) == "Green");
+static_assert(name(Color::Blue) == "Blue");
+static_assert(name(Color::Black) == "Black");
+static_assert(name(Color::White) == "White");
 
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Valid string names can be cast back to enum", "[enums]") {
-  auto maybe_color = grape::enums::cast<Color>("Red");
-  REQUIRE((maybe_color.has_value() and (maybe_color.value() == Color::Red)));
+// Values outside the range, and invalid values within it, have no name
+// NOLINTBEGIN(clang-analyzer-optin.core.EnumCastOutOfRange)
+static_assert(name(static_cast<Color>(-3)).empty());
+static_assert(name(static_cast<Color>(5)).empty());
+static_assert(name(static_cast<Color>(-1)).empty());
+static_assert(name(static_cast<Color>(3)).empty());
+// NOLINTEND(clang-analyzer-optin.core.EnumCastOutOfRange)
 
-  maybe_color = grape::enums::cast<Color>("Green");
-  REQUIRE((maybe_color.has_value() and (maybe_color.value() == Color::Green)));
-
-  maybe_color = grape::enums::cast<Color>("Blue");
-  REQUIRE((maybe_color.has_value() and (maybe_color.value() == Color::Blue)));
-
-  maybe_color = grape::enums::cast<Color>("Black");
-  REQUIRE((maybe_color.has_value() and (maybe_color.value() == Color::Black)));
-
-  maybe_color = grape::enums::cast<Color>("White");
-  REQUIRE((maybe_color.has_value() and (maybe_color.value() == Color::White)));
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Invalid string name cannot be cast back to enum", "[enums]") {
-  const auto maybe_color = grape::enums::cast<Color>("Red--");
-  REQUIRE(not maybe_color.has_value());
-}
+// Names cast back to values
+static_assert(cast<Color>("Red") == Color::Red);
+static_assert(cast<Color>("Green") == Color::Green);
+static_assert(cast<Color>("Blue") == Color::Blue);
+static_assert(cast<Color>("Black") == Color::Black);
+static_assert(cast<Color>("White") == Color::White);
+static_assert(not cast<Color>("Red--").has_value());
 
 }  // namespace

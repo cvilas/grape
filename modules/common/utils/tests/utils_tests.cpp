@@ -2,7 +2,8 @@
 // Copyright (C) 2023 GRAPE Contributors
 //=================================================================================================
 
-#include "catch2/catch_test_macros.hpp"
+// Compile-time tests: a failure breaks the build
+
 #include "grape/utils/utils.h"
 
 namespace my_ns {
@@ -12,20 +13,8 @@ struct CustomType {};  // NOLINT(misc-use-internal-linkage)
 
 namespace {
 
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("string trimming") {
-  constexpr auto STR = "/path/to/some/file.txt";
-  constexpr auto START_TOKEN = "to";
-  constexpr auto END_TOKEN = ".txt";
-  constexpr auto TRUNCATED = grape::utils::truncate(STR, START_TOKEN, END_TOKEN);
-  constexpr auto EXPECTED = "to/some/file";
-  CHECK(TRUNCATED == EXPECTED);
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("get type name") {
-  CHECK("int" == grape::utils::getTypeName<int>());
-  CHECK("my_ns::CustomType<int>" == grape::utils::getTypeName<my_ns::CustomType<int>>());
-}
+static_assert(grape::utils::truncate("/path/to/some/file.txt", "to", ".txt") == "to/some/file");
+static_assert(grape::utils::getTypeName<int>() == "int");
+static_assert(grape::utils::getTypeName<my_ns::CustomType<int>>() == "my_ns::CustomType<int>");
 
 }  // namespace

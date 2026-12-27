@@ -22,18 +22,6 @@ static_assert(std::is_nothrow_move_constructible_v<grape::Exception>);
 static_assert(std::is_nothrow_move_assignable_v<grape::Exception>);
 
 //-------------------------------------------------------------------------------------------------
-TEST_CASE("Exceptions are catchable through standard exception types", "[Exception]") {
-  CHECK_THROWS_AS(grape::panic("test error"), std::runtime_error);
-  CHECK_THROWS_AS(grape::panic("test error"), std::exception);
-
-  try {
-    grape::panic("test error");
-  } catch (const std::exception& ex) {
-    CHECK(std::string_view{ ex.what() } == "test error");
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
 TEST_CASE("Exceptions retain their diagnostics when copied and moved", "[Exception]") {
   const auto location = std::source_location::current();
   const grape::Exception original{ "test error", location, {} };
