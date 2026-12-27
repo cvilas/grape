@@ -55,7 +55,7 @@ private:
 
 // Polls until the condition holds, so that tests wait only as long as the logger needs
 template <typename Predicate>
-auto waitFor(Predicate&& condition) -> bool {
+auto waitFor(const Predicate& condition) -> bool {
   using namespace std::chrono_literals;
   static constexpr auto TIMEOUT = 5s;
   static constexpr auto POLL_PERIOD = 1ms;

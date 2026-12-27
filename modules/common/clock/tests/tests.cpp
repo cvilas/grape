@@ -2,6 +2,8 @@
 // Copyright (C) 2026 GRAPE Contributors
 //=================================================================================================
 
+#include <algorithm>
+#include <array>
 #include <thread>
 
 #include "catch2/catch_test_macros.hpp"
@@ -26,12 +28,10 @@ static_assert(std::is_same_v<FollowerClock::TimePoint::duration, FollowerClock::
 
 // toNanos and fromNanos are inverses, including zero, negative and large values
 static_assert([] {
-  for (const auto nanos : { 0LL, 123456789LL, -123456789LL, 9223372036854775LL }) {
-    if (FollowerClock::toNanos(FollowerClock::fromNanos(nanos)) != nanos) {
-      return false;
-    }
-  }
-  return true;
+  constexpr auto VALUES = std::array{ 0LL, 123456789LL, -123456789LL, 9223372036854775LL };
+  return std::ranges::all_of(VALUES, [](auto nanos) {
+    return FollowerClock::toNanos(FollowerClock::fromNanos(nanos)) == nanos;
+  });
 }());
 
 // Time point arithmetic

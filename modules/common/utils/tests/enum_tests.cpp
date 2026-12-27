@@ -31,12 +31,12 @@ static_assert(name(Color::Black) == "Black");
 static_assert(name(Color::White) == "White");
 
 // Values outside the range, and invalid values within it, have no name
-// NOLINTBEGIN(clang-analyzer-optin.core.EnumCastOutOfRange)
+// NOLINTBEGIN(clang-analyzer-optin.core.EnumCastOutOfRange, cppcoreguidelines-avoid-magic-numbers)
 static_assert(name(static_cast<Color>(-3)).empty());
 static_assert(name(static_cast<Color>(5)).empty());
 static_assert(name(static_cast<Color>(-1)).empty());
 static_assert(name(static_cast<Color>(3)).empty());
-// NOLINTEND(clang-analyzer-optin.core.EnumCastOutOfRange)
+// NOLINTEND(clang-analyzer-optin.core.EnumCastOutOfRange, cppcoreguidelines-avoid-magic-numbers)
 
 // Names cast back to values
 static_assert(cast<Color>("Red") == Color::Red);

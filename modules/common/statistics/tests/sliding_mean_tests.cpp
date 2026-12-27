@@ -43,11 +43,14 @@ static_assert([] {
     double mean;
     double variance;
   };
-  for (const auto& e : { Expected{ 1.0, 1.0, 0.0 }, Expected{ 2.0, 1.5, 0.5 },
-                         Expected{ 5.0, 8.0 / 3.0, 13.0 / 3.0 }, Expected{ 8.0, 5.0, 9.0 },
-                         Expected{ 9.0, 22.0 / 3.0, 13.0 / 3.0 } }) {
-    const auto stats = sliding_mean.append(e.input);
-    if (not near(stats.mean, e.mean) or not near(stats.variance, e.variance)) {
+  for (const auto& step :
+       { Expected{ .input = 1.0, .mean = 1.0, .variance = 0.0 },
+         Expected{ .input = 2.0, .mean = 1.5, .variance = 0.5 },
+         Expected{ .input = 5.0, .mean = 8.0 / 3.0, .variance = 13.0 / 3.0 },
+         Expected{ .input = 8.0, .mean = 5.0, .variance = 9.0 },
+         Expected{ .input = 9.0, .mean = 22.0 / 3.0, .variance = 13.0 / 3.0 } }) {
+    const auto stats = sliding_mean.append(step.input);
+    if (not near(stats.mean, step.mean) or not near(stats.variance, step.variance)) {
       return false;
     }
   }
