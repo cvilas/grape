@@ -2,6 +2,8 @@
 // Copyright (C) 2025 GRAPE Contributors
 //=================================================================================================
 
+#include <tuple>
+
 #include "catch2/catch_approx.hpp"
 #include "catch2/catch_test_macros.hpp"
 #include "grape/statistics/sliding_mean.h"
@@ -10,101 +12,66 @@ namespace {
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
 
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("SlidingMean: Tests simple cases", "[statistics][sliding_mean]") {
-  auto sliding_mean = grape::statistics::SlidingMean<double, 5>{};
+using grape::statistics::SlidingMean;
 
-  SECTION("First value") {
-    const auto stats = sliding_mean.append(42.0);
-    REQUIRE(stats.mean == Catch::Approx(42.0));
-    REQUIRE(stats.variance == Catch::Approx(0.0));  // Single value has zero variance
-  }
-
-  SECTION("Zero value") {
-    const auto stats = sliding_mean.append(0.0);
-    REQUIRE(stats.mean == Catch::Approx(0.0));
-    REQUIRE(stats.variance == Catch::Approx(0.0));
-  }
-
-  SECTION("Negative value") {
-    const auto stats = sliding_mean.append(-10.5);
-    REQUIRE(stats.mean == Catch::Approx(-10.5));
-    REQUIRE(stats.variance == Catch::Approx(0.0));
-  }
-
-  SECTION("Equal values") {
-    std::ignore = sliding_mean.append(5.0);
-    const auto stats = sliding_mean.append(5.0);
-    REQUIRE(stats.mean == Catch::Approx(5.0));
-    REQUIRE(stats.variance == Catch::Approx(0.0));
-  }
+constexpr auto near(double actual, double expected, double tolerance = 1e-6) -> bool {
+  return (actual - expected) <= tolerance and (expected - actual) <= tolerance;
 }
 
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("SlidingMean: Tests sliding window behavior", "[statistics][sliding_mean]") {
-  static constexpr auto EPSILON = 1e-6;
-  auto sliding_mean = grape::statistics::SlidingMean<double, 3>{};
+// Functional behaviour is verified at compile time: a failure breaks the build
 
-  const auto stats1 = sliding_mean.append(1.0);
-  REQUIRE(stats1.mean == Catch::Approx(1.0));
-  REQUIRE(stats1.variance == Catch::Approx(0.0));
-
-  const auto stats2 = sliding_mean.append(2.0);
-  REQUIRE(stats2.mean == Catch::Approx(1.5));
-  REQUIRE(stats2.variance == Catch::Approx(0.5));
-
-  const auto stats3 = sliding_mean.append(5.0);
-  REQUIRE(stats3.mean == Catch::Approx(2.666666).epsilon(EPSILON));
-  REQUIRE(stats3.variance == Catch::Approx(4.333333).epsilon(EPSILON));
-
-  const auto stats4 = sliding_mean.append(8.0);
-  REQUIRE(stats4.mean == Catch::Approx(5.0));
-  REQUIRE(stats4.variance == Catch::Approx(9.0));
-
-  const auto stats5 = sliding_mean.append(9.0);
-  REQUIRE(stats5.mean == Catch::Approx(7.333333).epsilon(EPSILON));
-  REQUIRE(stats5.variance == Catch::Approx(4.333333).epsilon(EPSILON));
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("SlidingMean: Tests reset functionality", "[statistics][sliding_mean]") {
-  auto sliding_mean = grape::statistics::SlidingMean<double, 3>{};
-
-  SECTION("Reset after partial fill") {
-    std::ignore = sliding_mean.append(1.0);
-    const auto stats_before = sliding_mean.append(2.0);
-    REQUIRE(stats_before.mean == Catch::Approx(1.5));
-
-    const auto stats_after = sliding_mean.append(10.0, true);
-    REQUIRE(stats_after.mean == Catch::Approx(10.0));
-    REQUIRE(stats_after.variance == Catch::Approx(0.0));
+// A single value has its own mean and zero variance
+static_assert([] {
+  for (const auto value : { 42.0, 0.0, -10.5 }) {
+    auto sliding_mean = SlidingMean<double, 5>{};
+    const auto stats = sliding_mean.append(value);
+    if (not near(stats.mean, value) or not near(stats.variance, 0.0)) {
+      return false;
+    }
   }
+  auto sliding_mean = SlidingMean<double, 5>{};
+  std::ignore = sliding_mean.append(5.0);
+  const auto stats = sliding_mean.append(5.0);
+  return near(stats.mean, 5.0) and near(stats.variance, 0.0);
+}());
 
-  SECTION("Reset after full window") {
-    std::ignore = sliding_mean.append(1.0);
-    std::ignore = sliding_mean.append(2.0);
-    const auto stats_before = sliding_mean.append(3.0);
-    REQUIRE(stats_before.mean == Catch::Approx(2.0));
-
-    const auto stats_after = sliding_mean.append(100.0, true);
-    REQUIRE(stats_after.mean == Catch::Approx(100.0));
-    REQUIRE(stats_after.variance == Catch::Approx(0.0));
+// The window slides once full
+static_assert([] {
+  auto sliding_mean = SlidingMean<double, 3>{};
+  struct Expected {
+    double input;
+    double mean;
+    double variance;
+  };
+  for (const auto& step : {
+           Expected{ .input = 1.0, .mean = 1.0, .variance = 0.0 },
+           Expected{ .input = 2.0, .mean = 1.5, .variance = 0.5 },
+           Expected{ .input = 5.0, .mean = 8.0 / 3.0, .variance = 13.0 / 3.0 },
+           Expected{ .input = 8.0, .mean = 5.0, .variance = 9.0 },
+           Expected{ .input = 9.0, .mean = 22.0 / 3.0, .variance = 13.0 / 3.0 },
+       }) {
+    const auto stats = sliding_mean.append(step.input);
+    if (not near(stats.mean, step.mean) or not near(stats.variance, step.variance)) {
+      return false;
+    }
   }
+  return true;
+}());
 
-  SECTION("Reset after sliding") {
-    // Fill window and slide it
-    std::ignore = sliding_mean.append(1.0);
-    std::ignore = sliding_mean.append(2.0);
-    std::ignore = sliding_mean.append(3.0);
-    std::ignore = sliding_mean.append(4.0);              // Should slide to [2,3,4]
-    const auto stats_before = sliding_mean.append(5.0);  // Should slide to [3,4,5]
-    REQUIRE(stats_before.mean == Catch::Approx(4.0));
-
-    const auto stats_after = sliding_mean.append(99.0, true);
-    REQUIRE(stats_after.mean == Catch::Approx(99.0));
-    REQUIRE(stats_after.variance == Catch::Approx(0.0));
+// Reset discards history whether the window is partially filled, full or has slid
+static_assert([] {
+  for (const auto num_prior : { 2, 3, 5 }) {
+    auto sliding_mean = SlidingMean<double, 3>{};
+    for (auto i = 1; i <= num_prior; ++i) {
+      std::ignore = sliding_mean.append(static_cast<double>(i));
+    }
+    const auto stats = sliding_mean.append(99.0, true);
+    if (not near(stats.mean, 99.0) or not near(stats.variance, 0.0)) {
+      return false;
+    }
   }
-}
+  return true;
+}());
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("SlidingMean: Tests numerical stability and edge cases", "[statistics][sliding_mean]") {

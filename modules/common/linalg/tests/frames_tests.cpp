@@ -113,6 +113,26 @@ static_assert(dot(Vector3<World>{ 1., 0., 0. }, Vector3<World>{ 0., 1., 0. }) ==
 static_assert((Vector3<World>{ 1., 2., 3. } * 2).coordinates() == Vector<3>{ 2., 4., 6. });
 static_assert((Vector3<World>{ 2., 4., 6. } / 2).coordinates() == Vector<3>{ 1., 2., 3. });
 
+// Displacements chain head-to-tail and reverse under negation (small integers keep this exact)
+static_assert([] {
+  constexpr auto WB = Displacement<World, World, Body>{ 1., 2., 0. };
+  constexpr auto BC = Displacement<World, Body, Camera>{ 0., 0., 3. };
+  const auto wc = WB + BC;                                // Displacement<World, World, Camera>
+  return wc.coordinates() == Vector<3>{ 1., 2., 3. } and  //
+         (-WB).coordinates() == Vector<3>{ -1., -2., 0. } and
+         (wc - BC).coordinates() == WB.coordinates();  // common-head subtraction: r_WC - r_BC
+}());
+
+// Position differences give displacements, and displacements move positions
+static_assert([] {
+  constexpr auto P1 = Position<World, Body>{ 1., 0., 0. };
+  constexpr auto P2 = Position<World, Camera>{ 0., 1., 0. };
+  const auto disp = P2 - P1;  // Displacement<World, Body, Camera>
+  return disp.coordinates() == Vector<3>{ -1., 1., 0. } and
+         (P1 + disp).coordinates() == P2.coordinates() and
+         (P2 - disp).coordinates() == P1.coordinates();
+}());
+
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Elementary rotations match the equivalent quaternion rotation matrix", "[linalg]") {
   // rx/ry/rz and rotationMatrix() share the same passive (frame-to-frame) convention
@@ -185,33 +205,6 @@ TEST_CASE("Rotation from a non-unit quaternion is still a rotation", "[linalg]")
   const auto from_quat = Rotation<Body, World>::fromQuaternion(scaled);
   requireRotationsApprox(from_quat.matrix(), Rotation<Body, World>::aboutZ(angle).matrix());
   REQUIRE(Rotation<Body, World>::fromMatrix(from_quat.matrix()).has_value());
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Displacements chain head-to-tail and reverse under negation", "[linalg]") {
-  const auto wb = Displacement<World, World, Body>{ 1., 2., 0. };
-  const auto bc = Displacement<World, Body, Camera>{ 0., 0., 3. };
-
-  const auto wc = wb + bc;  // Displacement<World, World, Camera>
-  requireCoordsApprox(wc.coordinates(), Vector<3>{ 1., 2., 3. });
-
-  // -r_AB = r_BA
-  requireCoordsApprox((-wb).coordinates(), Vector<3>{ -1., -2., 0. });
-
-  // common-head subtraction: r_WC - r_BC = r_WB
-  const auto recovered = wc - bc;
-  requireCoordsApprox(recovered.coordinates(), wb.coordinates());
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Positions difference to displacements and displace to positions", "[linalg]") {
-  const auto p1 = Position<World, Body>{ 1., 0., 0. };
-  const auto p2 = Position<World, Camera>{ 0., 1., 0. };
-
-  const auto disp = p2 - p1;  // Displacement<World, Body, Camera>
-  requireCoordsApprox(disp.coordinates(), Vector<3>{ -1., 1., 0. });
-  requireCoordsApprox((p1 + disp).coordinates(), p2.coordinates());
-  requireCoordsApprox((p2 - disp).coordinates(), p1.coordinates());
 }
 
 //-------------------------------------------------------------------------------------------------

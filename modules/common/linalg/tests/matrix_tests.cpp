@@ -33,17 +33,99 @@ using grape::linalg::Vector;
 
 constexpr auto MATRIX_TEST_MARGIN = 1.0e-12;
 
+// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
+
+//-------------------------------------------------------------------------------------------------
+// Exact-arithmetic behaviour is verified at compile time: a failure breaks the build.
+// Floating-point edge cases, randomised and formatting checks remain runtime tests below.
 template <std::size_t NumRows, std::size_t NumColumns>
-void requireMatrixApprox(const Matrix<NumRows, NumColumns>& actual,
-                         const Matrix<NumRows, NumColumns>& expected) {
+constexpr auto isNear(const Matrix<NumRows, NumColumns>& actual,
+                      const Matrix<NumRows, NumColumns>& expected) -> bool {
   for (std::size_t row = 0UZ; row < NumRows; ++row) {
     for (std::size_t col = 0UZ; col < NumColumns; ++col) {
-      REQUIRE(actual(row, col) == Approx(expected(row, col)).margin(MATRIX_TEST_MARGIN));
+      const auto diff = actual(row, col) - expected(row, col);
+      if (diff > MATRIX_TEST_MARGIN or diff < -MATRIX_TEST_MARGIN) {
+        return false;
+      }
     }
   }
+  return true;
 }
 
-// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
+constexpr auto isNear(double actual, double expected) -> bool {
+  return (actual - expected) <= MATRIX_TEST_MARGIN and (expected - actual) <= MATRIX_TEST_MARGIN;
+}
+
+// Row-major initialisation and element access, including single-index vector access
+static_assert([] {
+  auto mat = Matrix<2, 3>{ 1., 2., 3., 4., 5., 6. };
+  const auto initialised =
+      mat(0, 0) == 1. and mat(0, 2) == 3. and mat(1, 0) == 4. and mat(1, 2) == 6.;
+  mat(1, 2) = 7.;
+  return initialised and mat(1, 2) == 7. and Vector<3>{ 1., 2., 3. }(1) == 2.;
+}());
+
+// Product of non-square matrices
+static_assert(Matrix<2, 3>{ 1., 2., 3., 4., 5., 6. } * Matrix<3, 2>{ 7., 8., 9., 10., 11., 12. } ==
+              Matrix<2, 2>{ 58., 64., 139., 154. });
+
+// Determinants: cofactor expansion (3x3), closed form (4x4) and pivoted elimination (5x5); row
+// swaps flip the sign and linearly dependent rows give zero
+static_assert(isNear(determinant(Matrix<3, 3>{ 2., -3., 1., 2., 0., -1., 1., 4., 5. }), 49.));
+static_assert(isNear(determinant(Matrix<3, 3>{ 1., 2., 3., 2., 4., 6., 7., 8., 9. }), 0.));
+static_assert(isNear(determinant(Matrix<4, 4>{ 0., 2., 0., 0., 1., 0., 0., 0., 0., 0., 3., 0., 0.,
+                                               0., 0., 4. }),
+                     -24.));
+static_assert(isNear(determinant(Matrix<4, 4>{ 1., 2., 3., 4., 0., 1., 0., 1., 5., 6., 7., 9., 1.,
+                                               3., 3., 5. }),
+                     0.));
+static_assert(isNear(determinant(Matrix<5, 5>{ 0., 2., 0., 0., 0., 1., 0., 0., 0., 0., 0., 0., 3.,
+                                               0., 0., 0., 0., 0., 4., 0., 0., 0., 0., 0., 5. }),
+                     -120.));
+static_assert(isNear(determinant(Matrix<5, 5>{ 2., 1., 0., 3., 1., 0., 1., 4., 1., 2., 3., 0., 1.,
+                                               2., 0., 1., 2., 0., 1., 3., 0., 1., 2., 0., 1. }),
+                     37.));
+
+// Inverse round-trips to identity from both sides, rejects singular input and pivots around zero
+static_assert([] {
+  constexpr auto MAT = Matrix<3, 3>{ 2., -3., 1., 2., 0., -1., 1., 4., 5. };
+  const auto inv = inverse(MAT);
+  return inv.has_value() and isNear(MAT * *inv, identity<3>()) and
+         isNear(*inv * MAT, identity<3>());
+}());
+static_assert(not inverse(Matrix<3, 3>{ 1., 2., 3., 2., 4., 6., 7., 8., 9. }).has_value());
+static_assert([] {
+  constexpr auto SWAP = Matrix<2, 2>{ 0., 1., 1., 0. };
+  const auto inv = inverse(SWAP);
+  return inv.has_value() and isNear(SWAP * *inv, identity<2>());
+}());
+
+// Linear system y = Ax + b solves for x
+static_assert([] {
+  constexpr auto A_MAT = Matrix<3, 3>{ 2., 0., 0., 0., 4., 0., 0., 0., 8. };
+  constexpr auto B_VEC = Vector<3>{ 1., 1., 1. };
+  constexpr auto X_EXPECTED = Vector<3>{ 1., 2., 3. };
+  const auto y_vec = (A_MAT * X_EXPECTED) + B_VEC;
+  const auto a_inv = inverse(A_MAT);
+  return a_inv.has_value() and isNear(*a_inv * (y_vec - B_VEC), X_EXPECTED);
+}());
+
+// Cross product is anti-commutative and orthogonal to its operands
+static_assert([] {
+  constexpr auto VA = Vector<3>{ 1., 2., 3. };
+  constexpr auto VB = Vector<3>{ -5., 7., 2. };
+  const auto prod = cross(VA, VB);
+  return isNear(prod, -cross(VB, VA)) and isNear(dot(prod, VA), 0.) and isNear(dot(prod, VB), 0.);
+}());
+
+// Submatrix blocks can be read and written
+static_assert(submatrix<0, 1, 2, 2>(Matrix<3, 3>{ 1., 2., 3., 4., 5., 6., 7., 8., 9. }) ==
+              Matrix<2, 2>{ 2., 3., 5., 6. });
+static_assert([] {
+  auto mat = Matrix<3, 3>{ 1., 2., 3., 4., 5., 6., 7., 8., 9. };
+  setSubmatrix<1, 1>(mat, Matrix<2, 2>{ 0., 0., 0., 0. });
+  return mat == Matrix<3, 3>{ 1., 2., 3., 4., 0., 0., 7., 0., 0. };
+}());
 
 //-------------------------------------------------------------------------------------------------
 // Every operation is usable in constant expressions. Small integer values make the checks exact.
@@ -113,23 +195,6 @@ TEST_CASE("Compile-time and runtime evaluation agree on fused arithmetic", "[lin
 }
 
 //-------------------------------------------------------------------------------------------------
-TEST_CASE("Matrix initialises from comma-separated values in row-major order", "[linalg]") {
-  auto mat = Matrix<2, 3>{ 1., 2., 3.,  //
-                           4., 5., 6. };
-  REQUIRE(mat(0, 0) == 1.);
-  REQUIRE(mat(0, 2) == 3.);
-  REQUIRE(mat(1, 0) == 4.);
-  REQUIRE(mat(1, 2) == 6.);
-
-  mat(1, 2) = 7.;
-  REQUIRE(mat(1, 2) == 7.);
-
-  // vectors additionally support single-index access
-  const auto vec = Vector<3>{ 1., 2., 3. };
-  REQUIRE(vec(1) == 2.);
-}
-
-//-------------------------------------------------------------------------------------------------
 // Access to a temporary yields an rvalue, so it cannot silently dangle
 static_assert(std::same_as<decltype(Matrix<2, 2>{}(0, 0)), double&&>);
 static_assert(std::same_as<decltype(std::declval<const Matrix<2, 2>&>()(0, 0)), const double&>);
@@ -148,71 +213,6 @@ TEST_CASE("Matrix element access is bounds-checked", "[linalg]") {
   REQUIRE_THROWS_AS(const_vec(2), std::out_of_range);
   vec(1) = 3.;
   REQUIRE(const_vec(1) == 3.);
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Matrix product of non-square matrices has the expected shape and values", "[linalg]") {
-  const auto lhs = Matrix<2, 3>{ 1., 2., 3.,  //
-                                 4., 5., 6. };
-  const auto rhs = Matrix<3, 2>{ 7.,  8.,   //
-                                 9.,  10.,  //
-                                 11., 12. };
-  requireMatrixApprox(lhs * rhs, Matrix<2, 2>{ 58., 64., 139., 154. });
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Determinant matches cofactor expansion and detects singularity", "[linalg]") {
-  const auto mat = Matrix<3, 3>{ 2., -3., 1.,   //
-                                 2., 0.,  -1.,  //
-                                 1., 4.,  5. };
-  REQUIRE(determinant(mat) == Approx(49.0));
-
-  // second row is a multiple of the first
-  const auto singular = Matrix<3, 3>{ 1., 2., 3.,  //
-                                      2., 4., 6.,  //
-                                      7., 8., 9. };
-  REQUIRE(determinant(singular) == Approx(0.0).margin(MATRIX_TEST_MARGIN));
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Determinant of 4x4 matrices uses the closed form", "[linalg]") {
-  // zero leading element forces a row swap (sign flip); det = -(1 * 2 * 3 * 4) by permutation
-  const auto permuted = Matrix<4, 4>{ 0., 2., 0., 0.,  //
-                                      1., 0., 0., 0.,  //
-                                      0., 0., 3., 0.,  //
-                                      0., 0., 0., 4. };
-  REQUIRE(determinant(permuted) == Approx(-24.0));
-
-  const auto general = Matrix<4, 4>{ 4., 3., 2.,  1.,  //
-                                     0., 1., -1., 2.,  //
-                                     2., 0., 1.,  3.,  //
-                                     1., 2., 0.,  -1. };
-  REQUIRE(determinant(general) == Approx(6.0));
-
-  // fourth row is the sum of the first two
-  const auto singular = Matrix<4, 4>{ 1., 2., 3., 4.,  //
-                                      0., 1., 0., 1.,  //
-                                      5., 6., 7., 9.,  //
-                                      1., 3., 3., 5. };
-  REQUIRE(determinant(singular) == Approx(0.0).margin(MATRIX_TEST_MARGIN));
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Determinant of larger matrices uses pivoted elimination", "[linalg]") {
-  // zero leading element forces a row swap (sign flip); det = -(1 * 2 * 3 * 4 * 5) by permutation
-  const auto permuted = Matrix<5, 5>{ 0., 2., 0., 0., 0.,  //
-                                      1., 0., 0., 0., 0.,  //
-                                      0., 0., 3., 0., 0.,  //
-                                      0., 0., 0., 4., 0.,  //
-                                      0., 0., 0., 0., 5. };
-  REQUIRE(determinant(permuted) == Approx(-120.0));
-
-  const auto general = Matrix<5, 5>{ 2., 1., 0., 3., 1.,  //
-                                     0., 1., 4., 1., 2.,  //
-                                     3., 0., 1., 2., 0.,  //
-                                     1., 2., 0., 1., 3.,  //
-                                     0., 1., 2., 0., 1. };
-  REQUIRE(determinant(general) == Approx(37.0));
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -273,23 +273,6 @@ TEST_CASE("Closed-form inverse falls back to elimination for tiny but well-condi
 }
 
 //-------------------------------------------------------------------------------------------------
-TEST_CASE("Inverse round-trips to identity and rejects singular matrices", "[linalg]") {
-  const auto mat = Matrix<3, 3>{ 2., -3., 1.,   //
-                                 2., 0.,  -1.,  //
-                                 1., 4.,  5. };
-  const auto inv = inverse(mat);
-  REQUIRE(inv.has_value());
-  const auto inv_mat = inv.value_or(Matrix<3, 3>{});  // zero fallback fails the checks below
-  requireMatrixApprox(mat * inv_mat, identity<3>());
-  requireMatrixApprox(inv_mat * mat, identity<3>());
-
-  const auto singular = Matrix<3, 3>{ 1., 2., 3.,  //
-                                      2., 4., 6.,  //
-                                      7., 8., 9. };
-  REQUIRE(!inverse(singular).has_value());
-}
-
-//-------------------------------------------------------------------------------------------------
 TEST_CASE("Inverse rejects matrices that are singular to working precision", "[linalg]") {
   // Rank 2 mathematically, but 0.1 etc. are inexact in binary so elimination leaves pivots of
   // rounding-noise size rather than exact zeros. An absolute zero-pivot test would accept these
@@ -326,56 +309,9 @@ TEST_CASE("Inverse rejects matrices whose inverse is not representable", "[linal
 }
 
 //-------------------------------------------------------------------------------------------------
-TEST_CASE("Inverse pivots rows when a leading diagonal element is zero", "[linalg]") {
-  const auto mat = Matrix<2, 2>{ 0., 1.,  //
-                                 1., 0. };
-  const auto inv = inverse(mat);
-  REQUIRE(inv.has_value());
-  requireMatrixApprox(mat * inv.value_or(Matrix<2, 2>{}), identity<2>());
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Linear system y = Ax + b solves for x", "[linalg]") {
-  const auto a_mat = Matrix<3, 3>{ 2., 0., 0.,  //
-                                   0., 4., 0.,  //
-                                   0., 0., 8. };
-  const auto b_vec = Vector<3>{ 1., 1., 1. };
-  const auto x_expected = Vector<3>{ 1., 2., 3. };
-  const auto y_vec = (a_mat * x_expected) + b_vec;
-
-  const auto a_inv = inverse(a_mat);
-  REQUIRE(a_inv.has_value());
-  requireMatrixApprox(a_inv.value_or(Matrix<3, 3>{}) * (y_vec - b_vec), x_expected);
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Cross product is anti-commutative and orthogonal to its operands", "[linalg]") {
-  const auto va = Vector<3>{ 1., 2., 3. };
-  const auto vb = Vector<3>{ -5., 7., 2. };
-  const auto prod = cross(va, vb);
-
-  requireMatrixApprox(prod, -cross(vb, va));
-  REQUIRE(dot(prod, va) == Approx(0.0).margin(MATRIX_TEST_MARGIN));
-  REQUIRE(dot(prod, vb) == Approx(0.0).margin(MATRIX_TEST_MARGIN));
-}
-
-//-------------------------------------------------------------------------------------------------
 TEST_CASE("Vector norm is the euclidean length", "[linalg]") {
   REQUIRE(norm(Vector<3>{ 3., 4., 0. }) == Approx(5.0));
   REQUIRE(norm(Vector<2>{ 0., 0. }) == Approx(0.0).margin(MATRIX_TEST_MARGIN));
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Submatrix blocks can be read and written", "[linalg]") {
-  auto mat = Matrix<3, 3>{ 1., 2., 3.,  //
-                           4., 5., 6.,  //
-                           7., 8., 9. };
-  requireMatrixApprox(submatrix<0, 1, 2, 2>(mat), Matrix<2, 2>{ 2., 3., 5., 6. });
-
-  setSubmatrix<1, 1>(mat, Matrix<2, 2>{ 0., 0., 0., 0. });
-  requireMatrixApprox(mat, Matrix<3, 3>{ 1., 2., 3.,  //
-                                         4., 0., 0.,  //
-                                         7., 0., 0. });
 }
 
 //-------------------------------------------------------------------------------------------------

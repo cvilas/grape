@@ -8,6 +8,7 @@
 #include <thread>
 
 #include "catch2/catch_test_macros.hpp"
+#include "catch2/generators/catch_generators.hpp"
 #include "grape/realtime/thread.h"
 
 namespace {
@@ -47,13 +48,22 @@ TEST_CASE("Stopping a thread interrupts its periodic wait", "[Thread]") {
 }
 
 //-------------------------------------------------------------------------------------------------
-TEST_CASE("Thread invokes teardown exactly once after processing stops", "[Thread]") {
+TEST_CASE("Thread invokes teardown exactly once after processing ends", "[Thread]") {
+  // Throwing from the process callback is not real-time safe, so rtsan would flag it
+#if not defined(__clang__) || not __has_feature(realtime_sanitizer)
+  const auto ends_by_throwing = GENERATE(false, true);
+#else
+  const auto ends_by_throwing = false;
+#endif
   auto process_started = std::atomic_bool{ false };
   auto teardown_count = std::atomic_int{ 0 };
   auto config = grape::realtime::Thread::Config{};
   config.setup = [] { return true; };
-  config.process = [&process_started] {
+  config.process = [&process_started, ends_by_throwing] -> bool {
     process_started.store(true, std::memory_order_release);
+    if (ends_by_throwing) {
+      throw std::runtime_error{ "process failed" };
+    }
     return false;
   };
   config.teardown = [&teardown_count] { teardown_count.fetch_add(1, std::memory_order_relaxed); };
@@ -85,27 +95,5 @@ TEST_CASE("Thread skips processing and teardown when setup fails", "[Thread]") {
   REQUIRE(process_count == 0);
   REQUIRE(teardown_count == 0);
 }
-
-#if not defined(__clang__) || not __has_feature(realtime_sanitizer)
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Thread teardown runs after a processing exception", "[Thread]") {
-  auto process_started = std::atomic_bool{ false };
-  auto teardown_called = std::atomic_bool{ false };
-  auto config = grape::realtime::Thread::Config{};
-  config.setup = [] { return true; };
-  config.process = [&process_started] -> bool {
-    process_started.store(true, std::memory_order_release);
-    throw std::runtime_error{ "process failed" };
-  };
-  config.teardown = [&teardown_called] { teardown_called.store(true, std::memory_order_release); };
-
-  auto thread = grape::realtime::Thread{ std::move(config) };
-  thread.start();
-  waitFor(process_started);
-  thread.stop();
-
-  REQUIRE(teardown_called.load(std::memory_order_acquire));
-}
-#endif
 
 }  // namespace

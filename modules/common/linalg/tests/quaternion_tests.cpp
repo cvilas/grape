@@ -47,6 +47,44 @@ static_assert(std::is_eq(inverse(Quaterniond{ .x = 0, .y = 0, .z = 2, .w = 0 }).
 static_assert(rotationMatrix(Quaterniond{ .x = 0, .y = 0, .z = 1, .w = 0 }) ==
               grape::linalg::Matrix<3, 3>{ -1., 0., 0., 0., -1., 0., 0., 0., 1. });
 
+constexpr auto near(double actual, double expected) -> bool {
+  return (actual - expected) <= QUATERNION_EPSILON and (expected - actual) <= QUATERNION_EPSILON;
+}
+
+constexpr auto isNear(const Quaterniond& actual, const Quaterniond& expected) -> bool {
+  return near(actual.x, expected.x) and near(actual.y, expected.y) and
+         near(actual.z, expected.z) and near(actual.w, expected.w);
+}
+
+// Default construction is the identity, which is neutral under multiplication
+static_assert(isNear(Quaterniond{}, Quaterniond{ .x = 0, .y = 0, .z = 0, .w = 1 }));
+static_assert([] {
+  constexpr auto QUAT = Quaterniond{ .x = 1, .y = 2, .z = 3, .w = 4 };
+  return isNear(QUAT * Quaterniond{}, QUAT) and isNear(Quaterniond{} * QUAT, QUAT);
+}());
+
+// Conjugation follows Trawny Eq. 21 and is an involution
+static_assert([] {
+  constexpr auto QUAT = Quaterniond{ .x = 1, .y = 2, .z = 3, .w = 4 };
+  return isNear(conjugate(QUAT), Quaterniond{ .x = -1, .y = -2, .z = -3, .w = 4 }) and
+         isNear(conjugate(conjugate(QUAT)), QUAT);
+}());
+
+// Inverse follows Trawny Eq. 22, and reverses multiplication order
+static_assert([] {
+  constexpr auto QUAT = Quaterniond{ .x = 0, .y = 0, .z = 1, .w = 0 };
+  return isNear(QUAT * inverse(QUAT), Quaterniond{}) and
+         isNear(inverse(QUAT) * QUAT, Quaterniond{});
+}());
+static_assert([] {
+  constexpr auto LHS = Quaterniond{ .x = 1, .y = 0, .z = 0, .w = 1 };
+  constexpr auto RHS = Quaterniond{ .x = 0, .y = 1, .z = 0, .w = 1 };
+  return isNear(inverse(LHS * RHS), inverse(RHS) * inverse(LHS));
+}());
+
+// The identity quaternion produces the identity rotation matrix
+static_assert(rotationMatrix(Quaterniond{}) == grape::linalg::identity<3>());
+
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Quaternion product composes rotations right-to-left, like rotation matrices",
           "[linalg]") {
@@ -66,87 +104,12 @@ TEST_CASE("Quaternion product composes rotations right-to-left, like rotation ma
 }
 
 //-------------------------------------------------------------------------------------------------
-TEST_CASE("Quaternion default construction provides the identity", "[linalg]") {
-  const auto identity = Quaterniond{};
-  requireQuaternionApprox(identity, Quaterniond{ .x = 0, .y = 0, .z = 0, .w = 1 });
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Quaternion identity is neutral under multiplication", "[linalg]") {
-  const auto quaternion = Quaterniond{ .x = 1, .y = 2, .z = 3, .w = 4 };
-  const auto identity = Quaterniond{};
-
-  requireQuaternionApprox(quaternion * identity, quaternion);
-  requireQuaternionApprox(identity * quaternion, quaternion);
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Quaternion multiplication follows Trawny Eq. 9 and Eq. 10", "[linalg]") {
-  const auto quaternion = Quaterniond{ .x = 0, .y = 0, .z = 1, .w = 0 };
-  requireQuaternionApprox(quaternion * quaternion, Quaterniond{ .x = 0, .y = 0, .z = 0, .w = -1 });
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Quaternion conjugation follows Trawny Eq. 21", "[linalg]") {
-  const auto quaternion = Quaterniond{ .x = 1, .y = 2, .z = 3, .w = 4 };
-  requireQuaternionApprox(conjugate(quaternion), Quaterniond{ .x = -1, .y = -2, .z = -3, .w = 4 });
-  requireQuaternionApprox(conjugate(conjugate(quaternion)), quaternion);
-}
-
-//-------------------------------------------------------------------------------------------------
 TEST_CASE("Quaternion norm and normalization follow Trawny Eq. 5", "[linalg]") {
   const auto quaternion = Quaterniond{ .x = 0, .y = 0, .z = 2, .w = 0 };
 
   REQUIRE(normSquared(quaternion) == Approx(4.0));
   REQUIRE(norm(Quaterniond{}) == Approx(1.0));
   requireQuaternionApprox(normalized(quaternion), Quaterniond{ .x = 0, .y = 0, .z = 1, .w = 0 });
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Quaternion inverse follows Trawny Eq. 22", "[linalg]") {
-  const auto quaternion = Quaterniond{ .x = 0, .y = 0, .z = 1, .w = 0 };
-  const auto identity = Quaterniond{};
-
-  requireQuaternionApprox(quaternion * inverse(quaternion), identity);
-  requireQuaternionApprox(inverse(quaternion) * quaternion, identity);
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Quaternion inverse reverses multiplication order", "[linalg]") {
-  const auto lhs = Quaterniond{ .x = 1, .y = 0, .z = 0, .w = 1 };
-  const auto rhs = Quaterniond{ .x = 0, .y = 1, .z = 0, .w = 1 };
-
-  requireQuaternionApprox(inverse(lhs * rhs), inverse(rhs) * inverse(lhs));
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Identity quaternion produces the identity rotation matrix", "[linalg]") {
-  const auto matrix = rotationMatrix(Quaterniond{});
-
-  REQUIRE(matrix(0, 0) == Approx(1.0));
-  REQUIRE(matrix(0, 1) == Approx(0.0));
-  REQUIRE(matrix(0, 2) == Approx(0.0));
-  REQUIRE(matrix(1, 0) == Approx(0.0));
-  REQUIRE(matrix(1, 1) == Approx(1.0));
-  REQUIRE(matrix(1, 2) == Approx(0.0));
-  REQUIRE(matrix(2, 0) == Approx(0.0));
-  REQUIRE(matrix(2, 1) == Approx(0.0));
-  REQUIRE(matrix(2, 2) == Approx(1.0));
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Half-turn quaternion produces the expected rotation matrix", "[linalg]") {
-  const auto matrix = rotationMatrix(Quaterniond{ .x = 0, .y = 0, .z = 1, .w = 0 });
-
-  REQUIRE(matrix(0, 0) == Approx(-1.0));
-  REQUIRE(matrix(0, 1) == Approx(0.0));
-  REQUIRE(matrix(0, 2) == Approx(0.0));
-  REQUIRE(matrix(1, 0) == Approx(0.0));
-  REQUIRE(matrix(1, 1) == Approx(-1.0));
-  REQUIRE(matrix(1, 2) == Approx(0.0));
-  REQUIRE(matrix(2, 0) == Approx(0.0));
-  REQUIRE(matrix(2, 1) == Approx(0.0));
-  REQUIRE(matrix(2, 2) == Approx(1.0));
 }
 
 //-------------------------------------------------------------------------------------------------

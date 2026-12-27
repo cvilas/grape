@@ -42,6 +42,11 @@ TEST_CASE("Basic creation and existence checks", "[SharedMemory]") {
   const auto* const invalid_shm_name = "/invalid/name/format";
   REQUIRE_FALSE(ShMem::create(invalid_shm_name, TEST_SHM_SIZE, ShMem::Access::ReadWrite));
 
+  // Creating a zero-sized shm fails and leaves nothing behind
+  const auto zero_size_name = createUniqueShmName();
+  REQUIRE_FALSE(ShMem::create(zero_size_name, 0, ShMem::Access::ReadWrite));
+  REQUIRE_FALSE(ShMem::exists(zero_size_name));
+
   const auto test_shm_name = createUniqueShmName();
 
   // shouldn't exist yet
@@ -99,16 +104,6 @@ TEST_CASE("Basic write and read", "[SharedMemory]") {
   }
 
   std::ignore = ShMem::remove(test_shm_name);
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Failed creation removes the shared memory object", "[SharedMemory]") {
-  const auto test_shm_name = createUniqueShmName();
-
-  const auto maybe_shm = ShMem::create(test_shm_name, 0, ShMem::Access::ReadWrite);
-
-  REQUIRE_FALSE(maybe_shm);
-  REQUIRE_FALSE(ShMem::exists(test_shm_name));
 }
 
 //-------------------------------------------------------------------------------------------------

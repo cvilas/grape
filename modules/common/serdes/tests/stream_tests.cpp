@@ -2,96 +2,77 @@
 // Copyright (C) 2024 GRAPE Contributors
 //=================================================================================================
 
-#include <algorithm>
-#include <span>
-#include <string>
+// Compile-time tests: a failure breaks the build
 
-#include "catch2/catch_test_macros.hpp"
+#include <array>
+#include <cstddef>
+#include <span>
+#include <string_view>
+
 #include "grape/serdes/stream.h"
 
 namespace {
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
 
-[[nodiscard]] constexpr auto toSpan(const std::string& str) -> std::span<const std::byte> {
-  return std::as_bytes(std::span{ str });
+template <std::size_t N>
+constexpr auto toBytes(const char (&str)[N]) -> std::array<std::byte, N - 1> {  // NOLINT
+  auto bytes = std::array<std::byte, N - 1>{};
+  for (auto i = 0UZ; i < bytes.size(); ++i) {
+    bytes.at(i) = static_cast<std::byte>(str[i]);
+  }
+  return bytes;
 }
 
-[[nodiscard]] constexpr auto toSpan(std::string& str) -> std::span<std::byte> {
-  return std::as_writable_bytes(std::span{ str });
-}
-
-[[nodiscard]] auto toString(std::span<const std::byte> bytes) -> std::string {
-  auto str = std::string(bytes.size(), '\0');
-  std::ranges::copy(bytes, std::as_writable_bytes(std::span{ str }).begin());
-  return str;
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("OutStream functionality", "[OutStream]") {
+// OutStream: initial state, write, overflow, rewind and reset
+static_assert([] {
   grape::serdes::OutStream<10> out;
-
-  SECTION("Initial state") {
-    REQUIRE(out.size() == 0);
-    REQUIRE(out.capacity() == 10);
+  if (out.size() != 0 or out.capacity() != 10) {
+    return false;
   }
-
-  SECTION("Write data") {
-    REQUIRE(out.write(toSpan("Hello")));
-    REQUIRE(out.size() == 5);
-    REQUIRE(toString(out.data()) == "Hello");
+  constexpr auto HELLO = toBytes("Hello");
+  if (not out.write(HELLO) or out.size() != 5 or not std::ranges::equal(out.data(), HELLO)) {
+    return false;
   }
-
-  SECTION("Write beyond capacity") {
-    REQUIRE(out.write(toSpan("HelloWorld")));
-    REQUIRE_FALSE(out.write(toSpan("!")));
-    REQUIRE(out.size() == 10);
+  constexpr auto FULL = toBytes("HelloWorld");
+  out.reset();
+  constexpr auto BANG = toBytes("!");
+  if (not out.write(FULL) or out.write(BANG) or out.size() != 10) {
+    return false;
   }
-
-  SECTION("Rewind and reset") {
-    REQUIRE(out.write(toSpan("HelloWorld")));
-    out.rewind(5);
-    REQUIRE(out.size() == 5);
-    out.reset();
-    REQUIRE(out.size() == 0);
+  out.rewind(5);
+  if (out.size() != 5) {
+    return false;
   }
-}
+  out.reset();
+  return out.size() == 0;
+}());
 
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("InStream functionality", "[InStream]") {
-  auto istream = std::string("HelloWorld");
-  grape::serdes::InStream in(toSpan(istream));
-
-  SECTION("Initial state") {
-    REQUIRE(in.size() == 10);
+// InStream: initial state, read, underflow, rewind and reset
+static_assert([] {
+  constexpr auto SOURCE = toBytes("HelloWorld");
+  grape::serdes::InStream in(SOURCE);
+  if (in.size() != 10) {
+    return false;
   }
-
-  SECTION("Read data") {
-    std::string str(5, '\0');
-    REQUIRE(in.read(toSpan(str)));
-    REQUIRE(str == "Hello");
+  auto hello = std::array<std::byte, 5>{};
+  if (not in.read(hello) or hello != toBytes("Hello")) {
+    return false;
   }
-
-  SECTION("Read beyond available data") {
-    std::string buffer(10, '\0');
-    REQUIRE(in.read(toSpan(buffer)));
-    std::string buffer2(1, '\0');
-    REQUIRE_FALSE(in.read(toSpan(buffer2)));
+  in.rewind(3);
+  auto llo = std::array<std::byte, 3>{};
+  if (not in.read(llo) or llo != toBytes("llo")) {
+    return false;
   }
-
-  SECTION("Rewind and reset") {
-    std::string buffer(5, '\0');
-    REQUIRE(in.read(toSpan(buffer)));
-    in.rewind(3);
-    std::string buffer2(3, '\0');
-    REQUIRE(in.read(toSpan(buffer2)));
-    REQUIRE(buffer2 == "llo");
-    in.reset();
-    std::string buffer3(5, '\0');
-    REQUIRE(in.read(toSpan(buffer3)));
-    REQUIRE(buffer3 == "Hello");
+  in.reset();
+  auto again = std::array<std::byte, 5>{};
+  if (not in.read(again) or again != toBytes("Hello")) {
+    return false;
   }
-}
+  auto rest = std::array<std::byte, 5>{};
+  auto extra = std::array<std::byte, 1>{};
+  return in.read(rest) and not in.read(extra);
+}());
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
 

@@ -53,6 +53,19 @@ private:
   std::string stream_;
 };
 
+// Polls until the condition holds, so that tests wait only as long as the logger needs
+template <typename Predicate>
+auto waitFor(const Predicate& condition) -> bool {
+  using namespace std::chrono_literals;
+  static constexpr auto TIMEOUT = 5s;
+  static constexpr auto POLL_PERIOD = 1ms;
+  const auto deadline = std::chrono::steady_clock::now() + TIMEOUT;
+  while (not condition() and std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(POLL_PERIOD);
+  }
+  return condition();
+}
+
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Basic logging api works", "[log]") {
   auto config = grape::log::Config();
@@ -91,8 +104,7 @@ TEST_CASE("Custom sink and threshold settings are respected", "[log]") {
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Queue capacity and flush period are respected", "[log]") {
   using namespace std::chrono_literals;
-  static constexpr auto FLUSH_PERIOD = 1s;
-  static constexpr auto FLUSH_WAIT_PERIOD = FLUSH_PERIOD + 500ms;
+  static constexpr auto FLUSH_PERIOD = 200ms;
   static constexpr auto QUEUE_CAPACITY = 5U;
   const auto sink = std::make_shared<TestLogSink>();
   auto config = grape::log::Config();
@@ -108,8 +120,8 @@ TEST_CASE("Queue capacity and flush period are respected", "[log]") {
   for (std::size_t i = 0; i < NUM_MESSAGES; ++i) {
     grape::log::Log(logger, grape::log::Severity::Debug, "Message no. {}", i);
   }
-  REQUIRE(sink->numLogs() == 0);                   //!< not flushed yet
-  std::this_thread::sleep_for(FLUSH_WAIT_PERIOD);  //!< wait for flush
+  REQUIRE(sink->numLogs() == 0);  //!< not flushed yet
+  REQUIRE(waitFor([&sink] { return sink->numLogs() > 0; }));
   REQUIRE(sink->numLogs() == QUEUE_CAPACITY + 1);  //!< includes record indicating missed count
   REQUIRE(logger.missedLogs() == NUM_MESSAGES - QUEUE_CAPACITY);  //!< check overflow
 }
@@ -170,7 +182,7 @@ TEST_CASE("File sink writes every record, and each batch reaches the file", "[lo
 
   // A batch reaches the file within a flush period, while the logger is still running
   grape::log::Log(*logger, grape::log::Severity::Info, "First message");
-  std::this_thread::sleep_for(FLUSH_PERIOD * 20);
+  REQUIRE(waitFor([&read_lines] { return not read_lines().empty(); }));
   auto lines = read_lines();
   REQUIRE(lines.size() == 1);
   REQUIRE(lines.front().contains("] [Info] [tests.cpp:"));
@@ -221,7 +233,7 @@ TEST_CASE("Records the sink fails to write are reported as missed", "[log]") {
   for (auto i = 0U; i < NUM_MESSAGES; ++i) {
     grape::log::Log(*logger, grape::log::Severity::Debug, "Message no. {}", i);
   }
-  std::this_thread::sleep_for(FLUSH_PERIOD * 20);  //!< the first flush fails
+  REQUIRE(waitFor([&logger] { return logger->missedLogs() > 0; }));  //!< the first flush fails
   const auto num_missed = logger->missedLogs();
   REQUIRE(num_missed > 0);
   REQUIRE(num_missed <= NUM_MESSAGES);
@@ -253,8 +265,7 @@ TEST_CASE("File sink failures are reported as missed records", "[log]") {
   for (auto i = 0U; i < NUM_MESSAGES; ++i) {
     grape::log::Log(logger, grape::log::Severity::Debug, "Message no. {}", i);
   }
-  std::this_thread::sleep_for(FLUSH_PERIOD * 20);
-  REQUIRE(logger.missedLogs() == NUM_MESSAGES);
+  REQUIRE(waitFor([&logger] { return logger.missedLogs() == NUM_MESSAGES; }));
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -289,6 +300,10 @@ TEST_CASE("Sink failure is reported once, and so is recovery", "[log]") {
   ::dup2(capture_fd, STDERR_FILENO);
   ::close(capture_fd);
 
+  const auto read_report = [&path] {
+    auto file = std::ifstream(path);
+    return std::string(std::istreambuf_iterator<char>(file), {});
+  };
   const auto sink = std::make_shared<FlakySink>();
   auto config = grape::log::Config();
   config.sink = sink;
@@ -296,16 +311,18 @@ TEST_CASE("Sink failure is reported once, and so is recovery", "[log]") {
   config.threshold = grape::log::Severity::Debug;
   auto logger = std::make_unique<grape::log::Logger>(std::move(config));
   grape::log::Log(*logger, grape::log::Severity::Info, "Lost message");
-  std::this_thread::sleep_for(FLUSH_PERIOD * 20);  //!< fails on every flush
+  const auto reported = [&read_report](std::string_view text) {
+    return waitFor([&read_report, text] { return read_report().contains(text); });
+  };
+  REQUIRE(reported("Log sink failed"));  //!< fails on every flush
   sink->failing = false;
-  std::this_thread::sleep_for(FLUSH_PERIOD * 20);  //!< recovers
+  REQUIRE(reported("Log sink recovered"));
   logger.reset();
 
   (void)std::fflush(stderr);
   ::dup2(stderr_fd, STDERR_FILENO);
   ::close(stderr_fd);
-  auto file = std::ifstream(path);
-  const auto report = std::string(std::istreambuf_iterator<char>(file), {});
+  const auto report = read_report();
   std::filesystem::remove(path);
 
   static constexpr auto FAILED = std::string_view("Log sink failed");

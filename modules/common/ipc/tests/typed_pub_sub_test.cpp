@@ -68,10 +68,10 @@ TEST_CASE("Basic functionality of pub-sub templated on topic attributes", "[ipc]
       std::is_same_v<decltype(subscriber), const grape::ipc::Subscriber<TestTopicAttributes>>);
 
   // wait for match
-  constexpr auto RETRY_COUNT = 10U;
+  constexpr auto RETRY_COUNT = 200U;
   auto count_down = RETRY_COUNT;
   while ((subscriber.publisherCount() == 0U) && (count_down > 0)) {
-    constexpr auto REG_WAIT_TIME = std::chrono::milliseconds(200);
+    constexpr auto REG_WAIT_TIME = std::chrono::milliseconds(10);
     std::this_thread::sleep_for(REG_WAIT_TIME);
     count_down--;
   }

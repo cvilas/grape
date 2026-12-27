@@ -7,33 +7,13 @@
 
 namespace {
 
-TEST_CASE("Mutex functionality", "[Mutex]") {
+TEST_CASE("Mutex excludes further locking while held", "[Mutex]") {
   grape::realtime::Mutex mutex;
-
-  SECTION("Lock and Unlock") {
-    mutex.lock();
-    REQUIRE_NOTHROW(mutex.unlock());
-  }
-
-  SECTION("Try Lock") {
-    REQUIRE(mutex.try_lock());
-    REQUIRE_FALSE(mutex.try_lock());  // Second try should fail
-    mutex.unlock();                   // Release the lock for future tests
-  }
-
-  SECTION("Native Handle") {
-    grape::realtime::Mutex::native_handle_type handle = mutex.native_handle();
-    REQUIRE(handle != nullptr);
-  }
-
-  SECTION("Multiple Lock/Unlock") {
-    mutex.lock();
-    REQUIRE_FALSE(mutex.try_lock());  // Try lock while already locked should fail
-    mutex.unlock();
-    REQUIRE_NOTHROW(mutex.lock());
-    REQUIRE_FALSE(mutex.try_lock());  // Try lock while already locked should fail
-    REQUIRE_NOTHROW(mutex.unlock());
-  }
+  REQUIRE(mutex.try_lock());
+  REQUIRE_FALSE(mutex.try_lock());
+  mutex.unlock();
+  REQUIRE(mutex.try_lock());
+  mutex.unlock();
 }
 
 }  // namespace

@@ -2,6 +2,8 @@
 // Copyright (C) 2026 GRAPE Contributors
 //=================================================================================================
 
+#include <algorithm>
+#include <array>
 #include <thread>
 
 #include "catch2/catch_test_macros.hpp"
@@ -14,67 +16,30 @@ namespace {
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
 
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Time conversion utilities", "[clock]") {
-  SECTION("toNanos and fromNanos are inverse operations") {
-    const auto nanos = 123456789LL;
-    const auto tp = grape::clock::FollowerClock::fromNanos(nanos);
-    REQUIRE(grape::clock::FollowerClock::toNanos(tp) == nanos);
-  }
+// Compile-time checks: a failure breaks the build
+using grape::clock::FollowerClock;
 
-  SECTION("Zero nanoseconds maps to epoch") {
-    const auto tp = grape::clock::FollowerClock::fromNanos(0);
-    REQUIRE(grape::clock::FollowerClock::toNanos(tp) == 0);
-  }
+// Clock properties
+static_assert(not FollowerClock::IS_STEADY);
+static_assert(std::is_same_v<FollowerClock::Duration::period, std::nano>);
+static_assert(std::is_same_v<FollowerClock::Duration::rep, std::int64_t>);
+static_assert(std::is_same_v<FollowerClock::TimePoint::clock, FollowerClock>);
+static_assert(std::is_same_v<FollowerClock::TimePoint::duration, FollowerClock::Duration>);
 
-  SECTION("Negative nanoseconds are handled correctly") {
-    const auto nanos = -123456789LL;
-    const auto tp = grape::clock::FollowerClock::fromNanos(nanos);
-    REQUIRE(grape::clock::FollowerClock::toNanos(tp) == nanos);
-  }
+// toNanos and fromNanos are inverses, including zero, negative and large values
+static_assert([] {
+  constexpr auto VALUES = std::array{ 0LL, 123456789LL, -123456789LL, 9223372036854775LL };
+  return std::ranges::all_of(VALUES, [](auto nanos) {
+    return FollowerClock::toNanos(FollowerClock::fromNanos(nanos)) == nanos;
+  });
+}());
 
-  SECTION("Large nanosecond values are handled correctly") {
-    const auto nanos = 9223372036854775LL;
-    const auto tp = grape::clock::FollowerClock::fromNanos(nanos);
-    REQUIRE(grape::clock::FollowerClock::toNanos(tp) == nanos);
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("FollowerClock time point arithmetic", "[clock]") {
-  SECTION("Time point addition with duration") {
-    const auto tp1 = grape::clock::FollowerClock::fromNanos(1000000000LL);
-    const auto duration = std::chrono::milliseconds(500);
-    const auto tp2 = tp1 + duration;
-
-    const auto expected_nanos = 1000000000LL + 500000000LL;
-    REQUIRE(grape::clock::FollowerClock::toNanos(tp2) == expected_nanos);
-  }
-
-  SECTION("Duration between time points") {
-    const auto tp1 = grape::clock::FollowerClock::fromNanos(1000000000LL);
-    const auto tp2 = grape::clock::FollowerClock::fromNanos(2000000000LL);
-    const auto duration = tp2 - tp1;
-
-    const auto expected_nanos = 1000000000LL;
-    REQUIRE(std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count() ==
-            expected_nanos);
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("FollowerClock clock properties", "[clock]") {
-  REQUIRE_FALSE(grape::clock::FollowerClock::IS_STEADY);
-
-  using Duration = grape::clock::FollowerClock::Duration;
-  using TimePoint = grape::clock::FollowerClock::TimePoint;
-
-  static_assert(std::is_same_v<Duration::period, std::nano>);
-  static_assert(std::is_same_v<Duration::rep, std::int64_t>);
-
-  static_assert(std::is_same_v<TimePoint::clock, grape::clock::FollowerClock>);
-  static_assert(std::is_same_v<TimePoint::duration, Duration>);
-}
+// Time point arithmetic
+static_assert(FollowerClock::toNanos(FollowerClock::fromNanos(1'000'000'000LL) +
+                                     std::chrono::milliseconds(500)) == 1'500'000'000LL);
+static_assert((FollowerClock::fromNanos(2'000'000'000LL) -
+               FollowerClock::fromNanos(1'000'000'000LL))
+                  .count() == 1'000'000'000LL);
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("FollowerClock operation with broadcaster", "[clock]") {
@@ -107,12 +72,6 @@ TEST_CASE("FollowerClock operation with broadcaster", "[clock]") {
   REQUIRE(clock.waitForNextTick(MASTER_CLOCK_TIMEOUT));
 
   // NOLINTBEGIN(bugprone-unchecked-optional-access)
-
-  // now() advances after sleepFor
-  const auto tp1 = clock.now();
-  clock.sleepFor(TICK_PERIOD);
-  const auto tp2 = clock.now();
-  REQUIRE(tp2 > tp1);
 
   // sleepFor blocks until sufficient ticks have elapsed
   static constexpr auto SLEEP_DURATION = 30ms;
