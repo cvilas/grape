@@ -5,6 +5,7 @@
 #include "grape/shared_memory.h"
 
 #include <cerrno>
+#include <limits>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -44,6 +45,10 @@ auto SharedMemory::remove(const std::string& name) -> std::expected<void, Error>
 //-------------------------------------------------------------------------------------------------
 auto SharedMemory::create(const std::string& name, std::size_t size, Access access)
     -> std::expected<SharedMemory, Error> {
+  if ((size == 0UZ) or (size > static_cast<std::size_t>(std::numeric_limits<off_t>::max()))) {
+    return std::unexpected(Error{ "Invalid shared memory size" });
+  }
+
   // Flags to specify shm file creation behaviour:
   // - O_CREAT: create shm path if it does not exist
   // - O_EXCL: raise error if shm path already exists before creation
@@ -77,14 +82,6 @@ auto SharedMemory::create(const std::string& name, std::size_t size, Access acce
     const auto err = std::error_code(errno, std::system_category());
     return std::unexpected(Error{ "(ftruncate) ", err.message() });
   }
-
-  // note the size we actually got
-  struct stat stats{};
-  if (::fstat(fd, &stats) == -1) {
-    const auto err = std::error_code(errno, std::system_category());
-    return std::unexpected(Error{ "(fstat) ", err.message() });
-  }
-  size = static_cast<std::size_t>(stats.st_size);
 
   // Map shared memory to this process address space with the desired memory protection
   /// @note mmap allocates memory as multiples of page size (sysconf(_SC_PAGESIZE)) even if
