@@ -129,8 +129,9 @@ auto readLeaf(lua_State* state) -> std::expected<T, ConfigTable::Error> {
     return result;
   }  // boolean
 
-  // number (int/float)
-  else if constexpr (std::is_same_v<T, int> or std::is_same_v<T, float>) {
+  // number (int/float/double)
+  else if constexpr (std::is_same_v<T, int> or std::is_same_v<T, float> or
+                     std::is_same_v<T, double>) {
     const auto result =
         ((object_type == LUA_TNUMBER) ?
              std::expected<T, ConfigTable::Error>{ static_cast<T>(lua_tonumber(state, -1)) } :
@@ -262,6 +263,12 @@ auto ConfigTable::readFloat(const std::string& key) const
 }
 
 //-------------------------------------------------------------------------------------------------
+auto ConfigTable::readDouble(const std::string& key) const
+    -> std::expected<double, ConfigTable::Error> {
+  return readKey<double>(lua_state_.get(), lua_table_ref_, key);
+}
+
+//-------------------------------------------------------------------------------------------------
 auto ConfigTable::readString(const std::string& key) const
     -> std::expected<std::string, ConfigTable::Error> {
   return readKey<std::string>(lua_state_.get(), lua_table_ref_, key);
@@ -295,6 +302,11 @@ auto ConfigTable::readInt(size_t index) const -> std::expected<int, ConfigTable:
 //-------------------------------------------------------------------------------------------------
 auto ConfigTable::readFloat(size_t index) const -> std::expected<float, ConfigTable::Error> {
   return readIndex<float>(lua_state_.get(), lua_table_ref_, index);
+}
+
+//-------------------------------------------------------------------------------------------------
+auto ConfigTable::readDouble(size_t index) const -> std::expected<double, ConfigTable::Error> {
+  return readIndex<double>(lua_state_.get(), lua_table_ref_, index);
 }
 
 //-------------------------------------------------------------------------------------------------
