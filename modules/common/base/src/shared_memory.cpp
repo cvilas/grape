@@ -8,15 +8,13 @@
 #include <string_view>
 #include <system_error>
 #include <tuple>    // for ignore
-#include <utility>  // for exchange, in_range
+#include <utility>  // for exchange
 
 #include <fcntl.h>      // for O_RDONLY, O_RDWR, O_CREAT, O_EXCL, F_OFD_SETLK, F_OFD_GETLK
 #include <sys/mman.h>   // for PROT_READ, shm_open, MAP_FAILED, MAP_SHARED
 #include <sys/stat.h>   // for stat, fstat, S_IRGRP, S_IROTH, S_IRUSR, S_IWGRP
 #include <sys/types.h>  // for off_t
 #include <unistd.h>     // for close
-
-#include "grape/utils/scope_guard.h"
 
 namespace grape {
 
@@ -45,11 +43,6 @@ auto wholeObjectLock() -> struct flock {
 }
 
 //-------------------------------------------------------------------------------------------------
-constexpr auto isValidSize(std::size_t size) -> bool {
-  return (size > 0) and std::in_range<off_t>(size);
-}
-
-//-------------------------------------------------------------------------------------------------
 /// Allocates memory upfront, so that later writes cannot fail for lack of it
 auto reserve(int fd, std::size_t size) -> std::expected<void, grape::Error> {
   auto err = EINTR;
@@ -64,22 +57,9 @@ auto reserve(int fd, std::size_t size) -> std::expected<void, grape::Error> {
 }
 
 //-------------------------------------------------------------------------------------------------
-/// @return true if the name refers to the object open as fd
-auto isNamed(const std::string& name, int fd) -> std::expected<bool, grape::Error> {
-  const auto named_fd = ::shm_open(name.c_str(), O_RDONLY, 0);
-  if (named_fd == -1) {
-    if (errno == ENOENT) {
-      return false;
-    }
-    return std::unexpected(systemError("(shm_open) "));
-  }
-  const auto close_named = grape::ScopeGuard{ [named_fd] { ::close(named_fd); } };
-  struct stat named{};
-  struct stat opened{};
-  if ((::fstat(named_fd, &named) == -1) or (::fstat(fd, &opened) == -1)) {
-    return std::unexpected(systemError("(fstat) "));
-  }
-  return (named.st_dev == opened.st_dev) and (named.st_ino == opened.st_ino);
+auto isUnlinked(int fd) -> bool {
+  struct stat stats{};
+  return (::fstat(fd, &stats) == 0) and (stats.st_nlink == 0);
 }
 
 }  // namespace
@@ -102,8 +82,7 @@ auto SharedMemory::remove(const std::string& name) -> std::expected<void, Error>
   if (status == 0) {
     return {};
   }
-  const auto err = std::error_code(errno, std::system_category());
-  return std::unexpected(Error{ "(shm_unlink) ", err.message() });
+  return std::unexpected(systemError("(shm_unlink) "));
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -113,10 +92,6 @@ SharedMemory::SharedMemory(int fd) : fd_(fd) {
 //-------------------------------------------------------------------------------------------------
 auto SharedMemory::create(const std::string& name, std::size_t size, Access access)
     -> std::expected<SharedMemory, Error> {
-  if (not isValidSize(size)) {
-    return std::unexpected(Error{ "Invalid shared memory size" });
-  }
-
   // Flags to specify shm file creation behaviour:
   // - O_CREAT: create shm path if it does not exist
   // - O_EXCL: raise error if shm path already exists before creation
@@ -162,9 +137,6 @@ auto SharedMemory::own(const std::string& name) -> std::expected<SharedMemory, E
 //-------------------------------------------------------------------------------------------------
 auto SharedMemory::own(const std::string& name, std::size_t size)
     -> std::expected<SharedMemory, Error> {
-  if (not isValidSize(size)) {
-    return std::unexpected(Error{ "Invalid shared memory size" });
-  }
   auto shm = lock(name, O_RDWR | O_CREAT);
   if (shm and shm->data().empty()) {  // new, or its creator died before sizing it
     const auto mapped =
@@ -195,11 +167,7 @@ auto SharedMemory::lock(const std::string& name, int oflag) -> std::expected<Sha
       }
       return std::unexpected(systemError("(fcntl) "));
     }
-    const auto named = isNamed(name, fd);
-    if (not named) {
-      return std::unexpected(named.error());
-    }
-    if (not *named) {
+    if (isUnlinked(fd)) {
       continue;
     }
     if (const auto mapped = shm.map(Access::ReadWrite); not mapped) {
