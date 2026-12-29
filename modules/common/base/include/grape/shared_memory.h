@@ -59,13 +59,34 @@ public:
   [[nodiscard]] static auto open(const std::string& name, Access access)
       -> std::expected<SharedMemory, Error>;
 
+  /// Open a pre-existing region for reading and writing, and lock it until close() or process exit,
+  /// so that others can tell whether its owner is alive.
+  /// @note The lock does not stop others from accessing or removing the region.
+  /// @note A forked child shares the lock until it exits or calls exec.
+  /// @param name Identifying name for the shared memory.
+  /// @return The region, or an error if there is none or it has another owner. data() is empty if
+  /// its creator died before sizing it.
+  [[nodiscard]] static auto own(const std::string& name) -> std::expected<SharedMemory, Error>;
+
+  /// As above, but creates the region if there is none.
+  /// @param size The number of bytes to allocate if creating it. An existing region keeps its size.
+  [[nodiscard]] static auto own(const std::string& name, std::size_t size)
+      -> std::expected<SharedMemory, Error>;
+
+  /// Remove the name of an owned region. It stays mapped and locked until close().
+  /// @return nothing on success, else an error (eg: not owned, or already unlinked).
+  [[nodiscard]] auto unlink() -> std::expected<void, Error>;
+
+  /// @return true if the region has an owner other than this object
+  [[nodiscard]] auto isLocked() const -> bool;
+
   /// @return Raw access to shared memory segment
   /// @note Caller is responsible for safe synchronous access from multiple processes/threads.
   /// @note Caller is responsible for respecting access rights. Writing into read-only region will
   /// result in a segfault.
   [[nodiscard]] auto data() const -> std::span<std::byte>;
 
-  /// Unmap the shared memory segment from the caller's process address space.
+  /// Unmap the shared memory segment from the caller's process address space, and release any lock.
   /// @note To use the segment again, call open().
   /// @note Accessing shared memory region (using data()) after close() will result in a segfault.
   /// @note The OS will unmap any open shared memory automatically when the process exits. However,
@@ -80,8 +101,13 @@ public:
   auto operator=(SharedMemory&& other) noexcept -> SharedMemory&;
 
 private:
-  SharedMemory() = default;  //!< call create() or open() instead
+  explicit SharedMemory(int fd);  //!< call create(), open() or own() instead
+  [[nodiscard]] static auto lock(const std::string& name, int oflag)
+      -> std::expected<SharedMemory, Error>;
+  [[nodiscard]] auto map(Access access) -> std::expected<void, Error>;
   std::span<std::byte> data_;
+  int fd_{ -1 };       //!< closing it releases the lock
+  std::string owned_;  //!< name, if owned and not unlinked
 };
 
 //-------------------------------------------------------------------------------------------------
