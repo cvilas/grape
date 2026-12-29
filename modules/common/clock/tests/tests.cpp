@@ -4,88 +4,195 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <csignal>
+#include <cstdlib>
+#include <expected>
+#include <format>
+#include <future>
+#include <limits>
+#include <optional>
+#include <string>
 #include <thread>
+#include <tuple>
+#include <vector>
+
+#include <pthread.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "catch2/catch_test_macros.hpp"
 #include "grape/clock/clock_broadcaster.h"
 #include "grape/clock/follower_clock.h"
-#include "grape/exception.h"
-#include "grape/wall_clock.h"
 
 namespace {
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
 
-// Compile-time checks: a failure breaks the build
+using namespace std::chrono_literals;
+using grape::clock::ClockBroadcaster;
 using grape::clock::FollowerClock;
+using TimePoint = FollowerClock::TimePoint;
 
-// Clock properties
-static_assert(not FollowerClock::IS_STEADY);
-static_assert(std::is_same_v<FollowerClock::Duration::period, std::nano>);
-static_assert(std::is_same_v<FollowerClock::Duration::rep, std::int64_t>);
-static_assert(std::is_same_v<FollowerClock::TimePoint::clock, FollowerClock>);
-static_assert(std::is_same_v<FollowerClock::TimePoint::duration, FollowerClock::Duration>);
+constexpr auto WAKE_TIMEOUT = 5s;     // for a follower that should wake
+constexpr auto ASLEEP_PERIOD = 50ms;  // for a follower that should stay asleep
 
-// toNanos and fromNanos are inverses, including zero, negative and large values
-static_assert([] {
-  constexpr auto VALUES = std::array{ 0LL, 123456789LL, -123456789LL, 9223372036854775LL };
-  return std::ranges::all_of(VALUES, [](auto nanos) {
-    return FollowerClock::toNanos(FollowerClock::fromNanos(nanos)) == nanos;
-  });
-}());
-
-// Time point arithmetic
-static_assert(FollowerClock::toNanos(FollowerClock::fromNanos(1'000'000'000LL) +
-                                     std::chrono::milliseconds(500)) == 1'500'000'000LL);
-static_assert((FollowerClock::fromNanos(2'000'000'000LL) -
-               FollowerClock::fromNanos(1'000'000'000LL))
-                  .count() == 1'000'000'000LL);
+// toNanos and fromNanos are inverses
+static_assert(std::ranges::all_of(
+    std::array{ 0L, 123456789L, -123456789L, std::numeric_limits<std::int64_t>::max() },
+    [](auto nanos) { return FollowerClock::toNanos(FollowerClock::fromNanos(nanos)) == nanos; }));
 
 //-------------------------------------------------------------------------------------------------
-TEST_CASE("FollowerClock operation with broadcaster", "[clock]") {
-  using namespace std::chrono_literals;
+auto uniqueClockName() -> std::string {
+  static auto count = 0;
+  return std::format("test_clock_{}_{}", ::getpid(), count++);
+}
 
-  static constexpr auto TICK_PERIOD = 10ms;
-  const auto clock_name =
-      std::format("test_clock_{}", grape::WallClock::now().time_since_epoch().count());
+//-------------------------------------------------------------------------------------------------
+auto errorOf(const std::expected<void, grape::Error>& result) -> std::string {
+  return result ? "" : std::string(result.error().message());
+}
 
-  // Create a driver in a background thread
-  const auto driver_thread = [](const std::stop_token& st, const std::string& name) {
-    try {
-      const auto config = grape::clock::ClockBroadcaster::Config{ .name = name };
-      auto driver = grape::clock::ClockBroadcaster(config);
-      auto ego_time = grape::clock::FollowerClock::TimePoint{};
-      while (not st.stop_requested()) {
-        ego_time += TICK_PERIOD;
-        driver.post(ego_time);
-        std::this_thread::sleep_for(TICK_PERIOD);
-      }
-    } catch (...) {
-      grape::Exception::print();
+//-------------------------------------------------------------------------------------------------
+// Sleep in another thread. Declare before the broadcaster, whose destructor then ends the sleep if
+// the test fails, so that the test doesn't hang
+auto sleepAsync(const FollowerClock& clock, TimePoint until) {
+  return std::async(std::launch::async, [&clock, until] { return clock.sleepUntil(until); });
+}
+
+//-------------------------------------------------------------------------------------------------
+auto isAsleep(const auto& sleep, std::chrono::milliseconds timeout) -> bool {
+  return sleep.wait_for(timeout) == std::future_status::timeout;
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Follower may start first, and sleeps until its time comes", "[clock]") {
+  const auto name = uniqueClockName();
+  const auto clock = FollowerClock(name);
+  REQUIRE(errorOf(clock.waitForNextTick(1ms)) == "Timed out");
+
+  auto sleep = sleepAsync(clock, TimePoint{ 10ms });
+  auto broadcaster = ClockBroadcaster({ .name = name });
+  broadcaster.post(TimePoint{ 9ms });
+  REQUIRE(isAsleep(sleep, ASLEEP_PERIOD));
+  broadcaster.post(TimePoint{ 11ms });
+  REQUIRE_FALSE(isAsleep(sleep, WAKE_TIMEOUT));
+  REQUIRE(sleep.get());
+  REQUIRE(clock.now() == TimePoint{ 11ms });
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Each follower sleeps until its own time", "[clock]") {
+  static constexpr auto NUM_FOLLOWERS = 8;
+  const auto name = uniqueClockName();
+  const auto clock = FollowerClock(name);
+  auto sleeps = std::vector<std::future<std::expected<void, grape::Error>>>{};
+  auto broadcaster = ClockBroadcaster({ .name = name });
+  for (auto i = 1; i <= NUM_FOLLOWERS; ++i) {
+    sleeps.push_back(sleepAsync(clock, TimePoint{ i * 1ms }));
+  }
+  for (auto i = 1; i <= NUM_FOLLOWERS; ++i) {
+    REQUIRE(std::ranges::all_of(sleeps, [](const auto& sleep) { return isAsleep(sleep, 1ms); }));
+    broadcaster.post(TimePoint{ i * 1ms });
+    REQUIRE_FALSE(isAsleep(sleeps.front(), WAKE_TIMEOUT));
+    REQUIRE(sleeps.front().get());
+    sleeps.erase(sleeps.begin());
+  }
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Next tick is detected", "[clock]") {
+  const auto name = uniqueClockName();
+  const auto clock = FollowerClock(name);
+  auto broadcaster = ClockBroadcaster({ .name = name });
+  const auto ticker = std::jthread([&broadcaster](const std::stop_token& st) {
+    while (not st.stop_requested()) {
+      broadcaster.post(TimePoint{});  // a tick counts even if time stands still
+      std::this_thread::sleep_for(1ms);
     }
-  };
+  });
+  REQUIRE(clock.waitForNextTick(WAKE_TIMEOUT));
+}
 
-  const auto driver = std::jthread(driver_thread, clock_name);
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Waits fail when the broadcaster stops", "[clock]") {
+  const auto name = uniqueClockName();
+  const auto clock = FollowerClock(name);
+  auto sleep = std::future<std::expected<void, grape::Error>>{};
+  auto broadcaster = std::optional<ClockBroadcaster>{};
+  broadcaster.emplace(ClockBroadcaster::Config{ .name = name });
+  sleep = sleepAsync(clock, TimePoint{ 1h });
+  REQUIRE(isAsleep(sleep, ASLEEP_PERIOD));
 
-  const auto clock = grape::clock::FollowerClock(clock_name);
-  static constexpr auto MASTER_CLOCK_TIMEOUT = 10s;
-  REQUIRE(clock.waitForNextTick(MASTER_CLOCK_TIMEOUT));
+  broadcaster.reset();
+  REQUIRE_FALSE(isAsleep(sleep, WAKE_TIMEOUT));
+  REQUIRE_FALSE(sleep.get());
 
-  // NOLINTBEGIN(bugprone-unchecked-optional-access)
+  // Restarting doesn't revive the follower
+  broadcaster.emplace(ClockBroadcaster::Config{ .name = name });
+  broadcaster->post(TimePoint{ 1h });
+  REQUIRE(errorOf(clock.sleepUntil(TimePoint{ 1h })) == "Clock broadcaster stopped or crashed");
+  REQUIRE(errorOf(clock.waitForNextTick(1h)) == "Clock broadcaster stopped or crashed");
+  REQUIRE(FollowerClock(name).sleepUntil(TimePoint{ 1h }));
+}
 
-  // sleepFor blocks until sufficient ticks have elapsed
-  static constexpr auto SLEEP_DURATION = 30ms;
-  const auto before = clock.now();
-  clock.sleepFor(SLEEP_DURATION);
-  const auto after = clock.now();
-  REQUIRE(after >= before + SLEEP_DURATION);
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Waits fail when the broadcaster crashes", "[clock]") {
+  const auto name = uniqueClockName();
+  const auto clock = FollowerClock(name);
 
-  // sleepUntil blocks until the target time is reached
-  const auto target = clock.now() + SLEEP_DURATION;
-  clock.sleepUntil(target);
-  REQUIRE(clock.now() >= target);
+  const auto pid = ::fork();
+  REQUIRE(pid != -1);
+  if (pid == 0) {
+    auto broadcaster = ClockBroadcaster({ .name = name });
+    broadcaster.post(TimePoint{});
+    std::_Exit(EXIT_SUCCESS);  // without running destructors
+  }
+  auto status = -1;
+  REQUIRE(::waitpid(pid, &status, 0) == pid);
+  REQUIRE(status == 0);
 
-  // NOLINTEND(bugprone-unchecked-optional-access)
+  SECTION("while sleeping") {
+    auto sleep = sleepAsync(clock, TimePoint{ 1h });
+    REQUIRE_FALSE(isAsleep(sleep, WAKE_TIMEOUT));
+    REQUIRE_FALSE(sleep.get());
+  }
+  SECTION("while waiting for the next tick") {
+    REQUIRE(errorOf(clock.waitForNextTick(1ms)) == "Clock broadcaster stopped or crashed");
+  }
+
+  auto broadcaster = ClockBroadcaster({ .name = name });
+  broadcaster.post(TimePoint{ 1h });
+  REQUIRE(FollowerClock(name).sleepUntil(TimePoint{ 1h }));
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Only one broadcaster can use a name", "[clock]") {
+  const auto name = uniqueClockName();
+  const auto broadcaster = ClockBroadcaster({ .name = name });
+  REQUIRE_THROWS(ClockBroadcaster({ .name = name }));
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Signals end waits", "[clock]") {
+  const auto name = uniqueClockName();
+  const auto broadcaster = ClockBroadcaster({ .name = name });
+  const auto clock = FollowerClock(name);
+
+  // std::signal sets SA_RESTART, with which the kernel resumes some system calls after a signal
+  auto* const old_handler = std::signal(SIGUSR1, [](int /*signal*/) {});
+  {
+    // Signal repeatedly, as one that arrives before the wait begins has no effect
+    const auto signaller = std::jthread([waiter = ::pthread_self()](const std::stop_token& st) {
+      while (not st.stop_requested()) {
+        std::this_thread::sleep_for(10ms);
+        ::pthread_kill(waiter, SIGUSR1);
+      }
+    });
+    CHECK(errorOf(clock.sleepFor(1h)) == "Interrupted by a signal");
+    CHECK(errorOf(clock.waitForNextTick(1h)) == "Interrupted by a signal");
+  }
+  std::ignore = std::signal(SIGUSR1, old_handler);
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)

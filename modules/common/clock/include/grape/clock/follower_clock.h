@@ -6,10 +6,13 @@
 
 #include <chrono>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <memory>
 #include <ratio>
 #include <string_view>
+
+#include "grape/error.h"
 
 namespace grape::clock {
 
@@ -19,6 +22,9 @@ namespace grape::clock {
 /// This clock provides timing based on periodic ticks received from a ClockBroadcaster on the host.
 /// The ClockBroadcaster itself must be driven by a user-defined source, e.g. an OS clock, hardware
 /// clock, or physics simulation.
+///
+/// Followers and broadcaster may start in any order. If the broadcaster then stops, restarts or
+/// crashes, waits fail, and the follower must be recreated.
 ///
 struct FollowerClock {
   using Duration = std::chrono::duration<std::int64_t, std::nano>;
@@ -34,28 +40,31 @@ struct FollowerClock {
   /// - Wait for broadcaster to come alive after starting an application
   /// - Detect broadcaster liveliness mid-operation (e.g. within a watchdog)
   /// @param timeout Maximum time to wait for a tick before returning.
-  /// @return true if a tick was received, false if timeout occurred.
-  [[nodiscard]] auto waitForNextTick(std::chrono::milliseconds timeout) const -> bool;
+  /// @return error on timeout, if interrupted by a signal, or if the broadcaster stopped, restarted
+  /// or crashed.
+  [[nodiscard]] auto waitForNextTick(std::chrono::milliseconds timeout) const
+      -> std::expected<void, Error>;
 
   /// @return Current timestamp
   [[nodiscard]] auto now() const noexcept -> FollowerClock::TimePoint;
 
-  /// sleep until a given time point or interrupt
-  void sleepUntil(const FollowerClock::TimePoint& tp) const;
+  /// Sleep until the clock reaches a given time point, even if the clock pauses on the way
+  /// @return error if interrupted by a signal, or if the broadcaster stopped, restarted or crashed
+  [[nodiscard]] auto sleepUntil(const FollowerClock::TimePoint& tp) const
+      -> std::expected<void, Error>;
 
-  /// sleep for a given duration
-  void sleepFor(const FollowerClock::Duration& dt) const;
+  /// Sleep for a given duration. See sleepUntil()
+  [[nodiscard]] auto sleepFor(const FollowerClock::Duration& dt) const
+      -> std::expected<void, Error>;
 
   /// @return nanoseconds since clock epoch, given time point
   [[nodiscard]] static constexpr auto toNanos(const FollowerClock::TimePoint& tp) -> std::int64_t {
-    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(tp.time_since_epoch());
-    return static_cast<std::int64_t>(ns.count());
+    return tp.time_since_epoch().count();
   }
 
   /// @return time point given nanoseconds since clock epoch
   [[nodiscard]] static constexpr auto fromNanos(std::int64_t nanos) -> FollowerClock::TimePoint {
-    const auto dur = std::chrono::duration_cast<Duration>(std::chrono::nanoseconds(nanos));
-    return FollowerClock::TimePoint(dur);
+    return TimePoint(Duration(nanos));
   }
 
   ~FollowerClock();
