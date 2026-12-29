@@ -4,21 +4,21 @@
 
 #include "grape/realtime/spmcq.h"
 
-#include <algorithm>  // for __copy, copy
+#include <algorithm>  // for copy
 #include <atomic>
 #include <format>
-#include <memory>
-#include <tuple>  // for __ignore_type, ignore
-#include <type_traits>
+#include <limits>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <utility>  // for move
 
-#include "grape/exception.h"
-#include "grape/shared_memory.h"
 #include "grape/utils/cpu.h"
 
 namespace {
 //-------------------------------------------------------------------------------------------------
 auto shmName(std::string_view name) -> std::string {
-  return name.starts_with('/') ? std::string(name) : std::format("/{}", name);
+  return std::format("/{}_spmcq", name);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -28,163 +28,130 @@ auto shmName(std::string_view name) -> std::string {
 }
 
 //=================================================================================================
-// Memory layout of the shared memory region:
-// [Control | Metadata (optional) | padding (aligns Frames with cache-line) | Frame 0 ... Frame N-1]
+// Start of the shared memory region. All zeros is a valid initial state
 //
-// control_offset = 0
-// metadata_offset = sizeof(Control) [known at compile time]
-// frames_offset = alignUp(metadata_offset + metadata_length, cache_line_size)
-//=================================================================================================
-
-//=================================================================================================
-// Control region. Describes configuration and state of ring buffer
+// Layout: [Control | metadata | padding to a cache line | frame 0 ... frame N-1]
 struct Control {
-  std::uint64_t write_count{};
+  enum class State : std::uint8_t { Unready, Ready, Retired };
+  std::atomic<std::uint64_t> write_count;
+  std::atomic<State> state;
   grape::spmcq::Config config;
-  std::uint64_t metadata_length{};
-  std::uint64_t frames_offset{};
-  std::uint64_t magic{};
-  static constexpr auto MAGIC = 0x00465542434D5053U;  //!< "SPMCBUF\0";
+  std::size_t metadata_length;
 };
 
-static_assert(offsetof(Control, write_count) == 0U);  // ensure alignment for atomic_ref
-static_assert(std::is_trivially_copyable_v<Control>);
-static_assert(std::atomic_ref<std::uint64_t>::is_always_lock_free);
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+
+//-------------------------------------------------------------------------------------------------
+/// @return size of the shared memory region, or nothing if the configuration is invalid or the
+/// region would be too big to address
+constexpr auto sizeOf(const grape::spmcq::Config& config, std::size_t metadata_length)
+    -> std::optional<std::size_t> {
+  using grape::spmcq::Config;
+  constexpr auto MAX_SIZE = std::size_t{ std::numeric_limits<std::ptrdiff_t>::max() };
+  if ((config.frame_length < Config::MIN_FRAME_LENGTH) or
+      (config.num_frames < Config::MIN_FRAMES) or (metadata_length > MAX_SIZE / 2U)) {
+    return std::nullopt;
+  }
+  const auto frames_offset = alignUp(sizeof(Control) + metadata_length, grape::CACHE_LINE_SIZE);
+  if (config.frame_length > (MAX_SIZE - frames_offset) / config.num_frames) {
+    return std::nullopt;
+  }
+  return frames_offset + (config.frame_length * config.num_frames);
+}
+
+// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
+static_assert(sizeOf({ .frame_length = 8U, .num_frames = 4U }, 1U) == grape::CACHE_LINE_SIZE + 32U);
+static_assert(not sizeOf({ .frame_length = 0U, .num_frames = 2U }, 0U));
+static_assert(not sizeOf({ .frame_length = 1U, .num_frames = 1U }, 0U));
+static_assert(not sizeOf({ .frame_length = 1UZ << 33U, .num_frames = 1UZ << 31U }, 0U));  // 2^64
+// NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
+
+//-------------------------------------------------------------------------------------------------
+auto controlOf(const grape::SharedMemory& ring) -> Control& {
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  return *reinterpret_cast<Control*>(ring.data().data());
+}
+
+//-------------------------------------------------------------------------------------------------
+/// Removes a ring, and tells its readers that it will receive no more frames
+/// @note Safe if smaller than Control, as memory is mapped in whole pages
+auto retire(grape::SharedMemory& ring) -> std::expected<void, grape::Error> {
+  controlOf(ring).state.store(Control::State::Retired, std::memory_order_release);
+  return ring.unlink();
+}
 
 }  // namespace
 
 namespace grape::spmcq {
 
-//=================================================================================================
-struct Writer::Impl : public SharedMemory {
-  explicit Impl(SharedMemory shm) : SharedMemory(std::move(shm)) {
-  }
-};
-
 //-------------------------------------------------------------------------------------------------
 auto Writer::create(std::string_view name, const Config& config,
                     std::span<const std::byte> metadata) -> std::expected<Writer, Error> {
-  if (config.frame_length < Config::MIN_FRAME_LENGTH) {
-    return std::unexpected{ Error{ "Invalid configuration (frame_length)" } };
+  const auto size = sizeOf(config, metadata.size_bytes());
+  if (not size) {
+    return std::unexpected{ Error{ "Invalid configuration" } };
   }
-  if (config.num_frames < Config::MIN_FRAMES) {
-    return std::unexpected{ Error{ "Invalid configuration (num_frames)" } };
-  }
-  const auto data_size = config.frame_length * config.num_frames;
 
-  const auto shm_name = shmName(name);
-  const auto control_len = sizeof(Control);
-  const auto metadata_len = metadata.size_bytes();
-  const auto preamble_len = control_len + metadata_len;
-  const auto frames_offset = alignUp(preamble_len, grape::CACHE_LINE_SIZE);
-  const auto shm_len = frames_offset + data_size;
-  auto maybe_shm = SharedMemory::create(shm_name, shm_len, SharedMemory::Access::ReadWrite);
-  if (not maybe_shm) {
-    if (SharedMemory::exists(shm_name)) {
-      return std::unexpected{ Error{ std::format("'{}' already exists", shm_name) } };
+  while (true) {
+    auto ring = SharedMemory::own(shmName(name), *size);
+    if (not ring) {
+      return std::unexpected{ Error{ "'", name, "': ", ring.error().message() } };
     }
-    return std::unexpected{ maybe_shm.error() };
+    auto& ctrl = controlOf(*ring);
+    if ((ring->data().size_bytes() == *size) and (ctrl.state.load() == Control::State::Unready)) {
+      ctrl.config = config;
+      ctrl.metadata_length = metadata.size_bytes();
+      std::ranges::copy(metadata, ring->data().subspan(sizeof(Control)).begin());
+      ctrl.state.store(Control::State::Ready, std::memory_order_release);
+      return Writer{ std::move(*ring) };
+    }
+    // Left by a writer that crashed. Replace it
+    if (const auto retired = retire(*ring); not retired) {
+      return std::unexpected{ retired.error() };
+    }
   }
+}
 
-  // initialise the shared memory region
-  auto impl = std::make_unique<Writer::Impl>(std::move(maybe_shm.value()));
-  const auto shm = impl->data();
-
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* ctrl = reinterpret_cast<Control*>(shm.data());
-
-  ctrl->magic = 0U;  // Will be set when the region is ready for readers
-  ctrl->config = config;
-  ctrl->write_count = 0U;
-  ctrl->metadata_length = metadata_len;
-  ctrl->frames_offset = frames_offset;
-
-  // copy metadata into the buffer immediately after the control block
-  std::ranges::copy(metadata, shm.subspan(control_len).begin());
-
-  // Mark as ready for readers
-  std::atomic_ref<std::uint64_t>(ctrl->magic).store(Control::MAGIC, std::memory_order_release);
-
-  // cache pointers to hot-path data
-  auto* const write_count_ptr = &ctrl->write_count;
-  const auto frames = shm.subspan(frames_offset);
-
-  return Writer{ std::string{ name }, std::move(impl), config, frames, write_count_ptr };
+//-------------------------------------------------------------------------------------------------
+Writer::Writer(SharedMemory shm)
+  : shm_{ std::move(shm) }
+  , config_{ controlOf(shm_).config }
+  , frames_{ shm_.data().last(config_.frame_length * config_.num_frames) }
+  , shared_write_count_{ &controlOf(shm_).write_count } {
 }
 
 //-------------------------------------------------------------------------------------------------
 Writer::~Writer() {
-  if (impl_ == nullptr) {
-    return;  // moved-from state, nothing to clean up
-  }
-  try {
-    std::ignore = SharedMemory::remove(shmName(name_));
-  } catch (...) {
-    grape::Exception::print();
+  if (not shm_.data().empty()) {  // not moved from
+    std::ignore = retire(shm_);   // fails only if something else removed its name
   }
 }
-
-//-------------------------------------------------------------------------------------------------
-// Defined here rather than defaulted in the header, where Impl is incomplete
-Writer::Writer(Writer&& other) noexcept = default;
-auto Writer::operator=(Writer&& other) noexcept -> Writer& = default;
-
-//-------------------------------------------------------------------------------------------------
-Writer::Writer(std::string name, std::unique_ptr<Impl> impl, const Config& config,
-               std::span<std::byte> frames, std::uint64_t* write_count_ptr)
-  : name_(std::move(name))
-  , impl_{ std::move(impl) }
-  , config_{ config }
-  , frames_{ frames }
-  , write_count_ptr_{ write_count_ptr } {
-}
-
-//=================================================================================================
-struct Reader::Impl : public SharedMemory {
-  explicit Impl(SharedMemory shm) : SharedMemory(std::move(shm)) {
-  }
-};
 
 //-------------------------------------------------------------------------------------------------
 auto Reader::connect(std::string_view name) -> std::expected<Reader, Error> {
-  auto maybe_shm = SharedMemory::open(shmName(name), SharedMemory::Access::ReadOnly);
-  if (not maybe_shm) {
-    return std::unexpected{ maybe_shm.error() };
+  auto ring = SharedMemory::open(shmName(name), SharedMemory::Access::ReadOnly);
+  if (not ring) {
+    return std::unexpected{ Error{ "'", name, "': ", ring.error().message() } };
   }
-
-  if (maybe_shm->data().size_bytes() < sizeof(Control)) {
-    return std::unexpected{ Error{ std::format("'{}' has unexpected size (too small)", name) } };
+  if (ring->data().size_bytes() < sizeof(Control)) {
+    return std::unexpected{ Error{ "'", name, "' has unexpected size" } };
   }
-
-  auto impl = std::make_unique<Reader::Impl>(std::move(maybe_shm.value()));
-  const auto shm = impl->data();
-
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* ctrl = reinterpret_cast<Control*>(shm.data());
-
-  const auto magic = std::atomic_ref<std::uint64_t>(ctrl->magic).load(std::memory_order_acquire);
-  if (magic != Control::MAGIC) {
-    return std::unexpected{ Error{ std::format("'{}' is not ready", name) } };
+  const auto& ctrl = controlOf(*ring);
+  if (ctrl.state.load(std::memory_order_acquire) != Control::State::Ready) {
+    return std::unexpected{ Error{ "'", name, "' is not ready" } };
   }
-  const auto& config = ctrl->config;
-  const auto frames_len = config.frame_length * config.num_frames;
-  const auto expected_size = ctrl->frames_offset + frames_len;
-  if (shm.size_bytes() < expected_size) {
-    return std::unexpected{ Error{
-        std::format("'{}' has unexpected data size (too small)", name),
-    } };
+  if (ring->data().size_bytes() != sizeOf(ctrl.config, ctrl.metadata_length)) {
+    return std::unexpected{ Error{ "'", name, "' has unexpected size" } };
   }
+  return Reader{ std::move(*ring) };
+}
 
-  const auto control_len = sizeof(Control);
-  if (control_len + ctrl->metadata_length > ctrl->frames_offset) {
-    return std::unexpected{ Error{ std::format("'{}' has invalid metadata length", name) } };
-  }
-  const auto metadata = shm.subspan(control_len, ctrl->metadata_length);
-
-  auto* const write_count_ptr = &ctrl->write_count;
-  const auto frames = shm.subspan(ctrl->frames_offset, frames_len);
-
-  return Reader{ std::move(impl), config, metadata, frames, write_count_ptr };
+//-------------------------------------------------------------------------------------------------
+Reader::Reader(SharedMemory shm)
+  : shm_{ std::move(shm) }
+  , config_{ controlOf(shm_).config }
+  , frames_{ shm_.data().last(config_.frame_length * config_.num_frames) }
+  , shared_write_count_{ &controlOf(shm_).write_count } {
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -194,32 +161,22 @@ auto Reader::config() const -> Config {
 
 //-------------------------------------------------------------------------------------------------
 auto Reader::metadata() const -> std::span<const std::byte> {
-  return metadata_;
+  return shm_.data().subspan(sizeof(Control), controlOf(shm_).metadata_length);
 }
 
 //-------------------------------------------------------------------------------------------------
-Reader::Reader(std::unique_ptr<Impl> impl, const Config& config,
-               // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-               std::span<const std::byte> metadata, std::span<const std::byte> frames,
-               const std::uint64_t* write_count_ptr)
-  : impl_{ std::move(impl) }
-  , config_{ config }
-  , metadata_{ metadata }
-  , frames_{ frames }
-  , write_count_ptr_{ write_count_ptr } {
+auto Reader::hasWriter() const -> bool {
+  return shm_.isLocked();
 }
 
 //-------------------------------------------------------------------------------------------------
-Reader::~Reader() = default;
-
-//-------------------------------------------------------------------------------------------------
-// Defined here rather than defaulted in the header, where Impl is incomplete
-Reader::Reader(Reader&& other) noexcept = default;
-auto Reader::operator=(Reader&& other) noexcept -> Reader& = default;
-
-//-------------------------------------------------------------------------------------------------
-auto Reader::exists(std::string_view name) -> bool {
-  return SharedMemory::exists(shmName(name));
+auto Reader::statusWhenDrained() const -> Status {
+  const auto& ctrl = controlOf(shm_);
+  if (ctrl.state.load(std::memory_order_acquire) != Control::State::Retired) {
+    return Status::Empty;
+  }
+  // A last frame may have come since write_count was loaded. If so, the next visit() reads it
+  return (ctrl.write_count.load() == read_count_) ? Status::Retired : Status::Empty;
 }
 
 }  // namespace grape::spmcq

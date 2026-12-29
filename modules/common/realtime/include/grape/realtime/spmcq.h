@@ -4,12 +4,12 @@
 
 #pragma once
 
+#include <algorithm>  // for max
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
-#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -17,16 +17,17 @@
 #include <utility>      // for forward
 
 #include "grape/error.h"
-#include "grape/utils/attributes.h"
+#include "grape/shared_memory.h"
 #include "grape/utils/enums.h"
 
 //=================================================================================================
 /// Single-producer multi-consumer lock-free ring buffer over shared memory.
 ///
-/// - The Writer creates and owns the ring buffer; destroying the Writer destroys the buffer.
-/// - Only a single Writer is allowed at a time. create() fails if a Writer already exists.
-/// - The Writer always succeeds and are not blocked by slow Readers. When the buffer is full, it
-///   wraps around to continue writing from the beginning of the ring buffer.
+/// - Each Writer creates its own ring. When it exits or restarts, Readers finish reading the old
+///   ring, then get Status::Retired and must reconnect.
+/// - Only one Writer is allowed at a time, enforced by an OS lock that is released even if it
+///   crashes. A child forked without exec shares the lock.
+/// - The Writer never waits for slow Readers. It overwrites the oldest frames.
 /// - Multiple independent Readers are supported, each tracking their own read position.
 /// - Readers can reside in different processes on the same host.
 /// - A Reader that falls too far behind will have frames dropped to catch up.
@@ -48,7 +49,8 @@ struct Config {
 ///
 class Writer {
 public:
-  /// Creates ring buffer and returns buffer writer. Method fails if a writer already exists
+  /// Creates the ring buffer. Replaces one left by a writer that crashed, but fails if another
+  /// writer is alive.
   /// @param name A uniquely identifying name for the ring buffer
   /// @param config Buffer configuration parameters
   /// @param metadata (Optional) Static user-defined data shared with readers (e.g. a schema for
@@ -58,34 +60,27 @@ public:
                                    std::span<const std::byte> metadata = {})
       -> std::expected<Writer, Error>;
 
-  /// Write a frame in-place.
-  ///
-  /// @param fn User-defined callable invoked with a writable view of the frame.
-  ///           Callable function signature: `fn(std::span<std::byte>) -> bool`.
-  ///           Return `false` to abort the write without advancing the write counter.
+  /// Write a frame in-place. Never waits for Readers.
+  /// @param fn Function that fills the frame, or returns false to abort the write.
   /// @note Must not be called concurrently.
-  /// @note Operation does not block waiting for slow Readers. Therefore, Writer can 'lap' a Reader
-  ///       forcing the Reader to drop frames.
   template <typename F>
     requires std::is_invocable_r_v<bool, F, std::span<std::byte>>
   void visit(F&& fn);
 
+  /// Retires the ring buffer
   ~Writer();
-  Writer(Writer&& other) noexcept;
-  auto operator=(Writer&& other) noexcept -> Writer&;
+  Writer(Writer&&) noexcept = default;
   Writer(const Writer&) = delete;
   auto operator=(const Writer&) -> Writer& = delete;
+  auto operator=(Writer&&) -> Writer& = delete;
 
 private:
-  struct Impl;
-  explicit Writer(std::string name, std::unique_ptr<Impl> impl, const Config& config,
-                  std::span<std::byte> frames GRAPE_LIFETIMEBOUND,
-                  std::uint64_t* write_count_ptr GRAPE_LIFETIMEBOUND);
-  std::string name_;
-  std::unique_ptr<Impl> impl_;
+  explicit Writer(SharedMemory shm);
+  SharedMemory shm_;
   Config config_;
   std::span<std::byte> frames_;
-  std::uint64_t* write_count_ptr_{};
+  std::atomic<std::uint64_t>* shared_write_count_;
+  std::uint64_t write_count_{};  //!< same as the shared count, but faster to read
 };
 
 //=================================================================================================
@@ -101,19 +96,16 @@ public:
   /// Read operation status codes
   enum class Status : std::uint8_t {
     Empty,     //!< No unread frames
+    Retired,   //!< No unread frames, nor will there be: the writer exited or restarted. Reconnect
     Dropped,   //!< Reader fell too far behind; frames dropped to catch up. No valid data returned
     Canceled,  //!< Read function returned false. No valid data returned
     Ok,        //!< Frame read successfully
   };
 
-  /// Check if a buffer exists
-  /// @param name Identifying name of the buffer
-  /// @return true if buffer exists
-  [[nodiscard]] static auto exists(std::string_view name) -> bool;
-
   /// Open an existing buffer for reading.
   /// @param name Identifying name of the buffer
-  /// @return A Reader on success, or an error if the buffer does not exist or is incompatible
+  /// @return A Reader on success, or an error if the buffer does not exist or is not ready:
+  /// retry.
   [[nodiscard]] static auto connect(std::string_view name) -> std::expected<Reader, Error>;
 
   /// @return buffer configuration parameters
@@ -122,39 +114,27 @@ public:
   /// @return static user data associated with the buffer
   [[nodiscard]] auto metadata() const -> std::span<const std::byte>;
 
-  /// Attempt to read the next unread frame in-place.
-  ///
-  /// If the writer has lapped this reader, the reader drops frames and fast-forwards to latest
-  /// data. The data in this case should be assumed to be invalid. The next call will attempt to
-  /// read from the new position.
-  ///
-  /// @param fn User-defined callable invoked with a read-only view of the frame.
-  ///           Callbable function signature `fn(std::span<const std::byte>) -> bool`.
-  ///           Return `false` to abort the read without advancing the read counter.
-  /// @param policy Policy to apply for reading
-  /// @return read status
+  /// @return false if the writer exited or crashed. After a crash, visit() returns Status::Empty
+  /// until another writer replaces the ring.
+  /// @note Makes a system call: keep it out of real-time loops.
+  [[nodiscard]] auto hasWriter() const -> bool;
+
+  /// Read a frame in-place.
+  /// @param fn Function that reads the frame, or returns false to leave it unread. The Writer may
+  /// overwrite the frame meanwhile: do not trust what was read unless visit() returns Status::Ok.
+  /// @param policy Which frame to read
   /// @note Must not be called concurrently.
   template <typename F>
     requires std::is_invocable_r_v<bool, F, std::span<const std::byte>>
   [[nodiscard]] auto visit(F&& fn, Policy policy = Policy::Next) -> Status;
 
-  ~Reader();
-  Reader(Reader&& other) noexcept;
-  auto operator=(Reader&& other) noexcept -> Reader&;
-  Reader(const Reader&) = delete;
-  auto operator=(const Reader&) -> Reader& = delete;
-
 private:
-  struct Impl;
-  explicit Reader(std::unique_ptr<Impl> impl, const Config& config,
-                  std::span<const std::byte> metadata GRAPE_LIFETIMEBOUND,
-                  std::span<const std::byte> frames GRAPE_LIFETIMEBOUND,
-                  const std::uint64_t* write_count_ptr GRAPE_LIFETIMEBOUND);
-  std::unique_ptr<Impl> impl_;
+  explicit Reader(SharedMemory shm);
+  [[nodiscard]] auto statusWhenDrained() const -> Status;
+  SharedMemory shm_;
   Config config_;
-  std::span<const std::byte> metadata_;
   std::span<const std::byte> frames_;
-  const std::uint64_t* write_count_ptr_{};
+  const std::atomic<std::uint64_t>* shared_write_count_;
   std::uint64_t read_count_{};
 };
 
@@ -162,15 +142,14 @@ private:
 template <typename F>
   requires std::is_invocable_r_v<bool, F, std::span<std::byte>>
 void Writer::visit(F&& fn) {
-  const auto wc_ref = std::atomic_ref<std::uint64_t>{ *write_count_ptr_ };
-  const auto write_count = wc_ref.load(std::memory_order_relaxed);
-  const auto frame_start = (write_count % config_.num_frames) * config_.frame_length;
+  const auto frame_start = (write_count_ % config_.num_frames) * config_.frame_length;
 
-  // Fence to ensure previous write_count increment is visible before frame write
+  // Readers must see the last write_count before they can see this frame change
   std::atomic_thread_fence(std::memory_order_release);
 
   if (std::invoke(std::forward<F>(fn), frames_.subspan(frame_start, config_.frame_length))) {
-    wc_ref.fetch_add(1U, std::memory_order_release);
+    ++write_count_;
+    shared_write_count_->store(write_count_, std::memory_order_release);
   }
 }
 
@@ -178,38 +157,31 @@ void Writer::visit(F&& fn) {
 template <typename F>
   requires std::is_invocable_r_v<bool, F, std::span<const std::byte>>
 [[nodiscard]] auto Reader::visit(F&& fn, Policy policy) -> Status {
-  // NOLINTBEGIN(cppcoreguidelines-pro-type-const-cast)
-  const auto wc_ref =
-      std::atomic_ref<std::uint64_t>{ *const_cast<std::uint64_t*>(write_count_ptr_) };
-  // NOLINTEND(cppcoreguidelines-pro-type-const-cast)
+  const auto write_count = shared_write_count_->load(std::memory_order_acquire);
 
-  const auto write_count = wc_ref.load(std::memory_order_acquire);
-
-  if (policy == Policy::Latest) {
-    read_count_ = ((write_count > 0UL) ? (write_count - 1UL) : 0UL);
+  if ((policy == Policy::Latest) and (write_count > 0UL)) {
+    read_count_ = std::max(read_count_, write_count - 1UL);  // never back to a frame already read
   }
 
-  // To read a valid frame, read count should be within the following bounds:
-  // (write_count - capacity) < read_count < write_count
-
-  // if writer lapped reader, fast-forward read count and report dropped frames
   const auto read_lag = write_count - read_count_;
-  const auto frame_good = ((read_lag < config_.num_frames) and (read_count_ < write_count));
-  if (not frame_good) {
-    read_count_ = write_count;
-    return (read_lag == 0UL) ? Status::Empty : Status::Dropped;
+  if (read_lag == 0UL) {
+    return statusWhenDrained();
   }
 
-  // call user function
+  // Lapped: the frame is overwritten, or about to be. Catch up
+  if (read_lag >= config_.num_frames) {
+    read_count_ = write_count;
+    return Status::Dropped;
+  }
+
   const auto frame_start = (read_count_ % config_.num_frames) * config_.frame_length;
   if (not std::invoke(std::forward<F>(fn), frames_.subspan(frame_start, config_.frame_length))) {
     return Status::Canceled;
   }
 
-  // if writer lapped reader while calling user function, invalidate the read.
-  // Fence to ensure frame read is complete before the count is re-checked.
+  // Lapped while reading? The frame must be read before write_count is checked again
   std::atomic_thread_fence(std::memory_order_acquire);
-  const auto write_count_post_read = wc_ref.load(std::memory_order_relaxed);
+  const auto write_count_post_read = shared_write_count_->load(std::memory_order_relaxed);
   if ((write_count_post_read - read_count_) >= config_.num_frames) {
     read_count_ = write_count_post_read;
     return Status::Dropped;

@@ -2,10 +2,8 @@
 // Copyright (C) 2026 GRAPE Contributors
 //=================================================================================================
 
-#include <atomic>
 #include <cstring>
-#include <format>
-#include <stdexcept>
+#include <span>
 #include <vector>
 
 #include <benchmark/benchmark.h>
@@ -14,83 +12,51 @@
 
 namespace {
 
-using grape::spmcq::Config;
 using grape::spmcq::Reader;
 using grape::spmcq::Writer;
 
+constexpr auto NAME = "spmcq_bench";
+
 //-------------------------------------------------------------------------------------------------
-auto uniqueShmName() -> std::string {
-  static std::atomic<std::uint32_t> counter{ 0 };
-  return std::format("spmcq_bench_{}", counter.fetch_add(1, std::memory_order_relaxed));
+void write(Writer& writer, const std::vector<std::byte>& data) {
+  writer.visit([&data](std::span<std::byte> frame) -> bool {
+    std::memcpy(frame.data(), data.data(), data.size());
+    return true;
+  });
 }
 
 //-------------------------------------------------------------------------------------------------
 void bmSpmcqWrite(benchmark::State& state) {
-  const auto data_size = static_cast<std::size_t>(state.range(0));
-  // Fixed capacity: ring semantics mean writes always succeed regardless of reader pace.
-  static constexpr auto CAPACITY = 1024UZ;
-  const auto config = Config{ .frame_length = data_size, .num_frames = CAPACITY };
-  auto maybe_writer = Writer::create(uniqueShmName(), config);
-  if (not maybe_writer) {
-    throw std::runtime_error(std::string{ maybe_writer.error().message() });
-  }
-  auto& writer = maybe_writer.value();
-
-  std::vector<std::byte> data(data_size);
-  const auto writer_fn = [&data](std::span<std::byte> buffer) -> bool {
-    std::memcpy(buffer.data(), data.data(), data.size());
-    return true;
-  };
-
-  for (const auto st : state) {
-    (void)st;
-    writer.visit(writer_fn);
+  static constexpr auto NUM_FRAMES = 1024UZ;
+  const auto data = std::vector<std::byte>(static_cast<std::size_t>(state.range(0)));
+  auto writer =
+      Writer::create(NAME, { .frame_length = data.size(), .num_frames = NUM_FRAMES }).value();
+  for ([[maybe_unused]] const auto st : state) {
+    write(writer, data);
     benchmark::ClobberMemory();
   }
 }
 
 //-------------------------------------------------------------------------------------------------
 void bmSpmcqRead(benchmark::State& state) {
-  const auto data_size = static_cast<std::size_t>(state.range(0));
-  const auto num_frames = static_cast<std::size_t>(state.max_iterations);
-  const auto shm_name = uniqueShmName();
-  // capacity is num_frames + 1 so that after pre-filling num_frames writes,
-  // read_lag = num_frames < capacity holds (read_lag == capacity is treated as Dropped).
-  const auto config = Config{ .frame_length = data_size, .num_frames = num_frames + 1UZ };
-
-  auto maybe_writer = Writer::create(shm_name, config);
-  if (not maybe_writer) {
-    throw std::runtime_error(std::string{ maybe_writer.error().message() });
-  }
-  auto maybe_reader = Reader::connect(shm_name);
-  if (not maybe_reader) {
-    throw std::runtime_error(std::string{ maybe_reader.error().message() });
-  }
-  auto& writer = maybe_writer.value();
-  auto& reader = maybe_reader.value();
-
-  std::vector<std::byte> data(data_size);
-  const auto writer_fn = [&data](std::span<std::byte> buffer) -> bool {
-    std::memcpy(buffer.data(), data.data(), data.size());
-    return true;
-  };
-
-  // Pre-fill the ring buffer so the reader always has frames available.
-  for (auto i = 0UZ; i < num_frames; ++i) {
-    writer.visit(writer_fn);
+  auto data = std::vector<std::byte>(static_cast<std::size_t>(state.range(0)));
+  const auto num_reads = static_cast<std::size_t>(state.max_iterations);
+  // One frame more than is read, so that the reader is not lapped
+  auto writer =
+      Writer::create(NAME, { .frame_length = data.size(), .num_frames = num_reads + 1UZ }).value();
+  auto reader = Reader::connect(NAME).value();
+  for (auto i = 0UZ; i < num_reads; ++i) {
+    write(writer, data);
   }
 
-  const auto reader_fn = [&data](std::span<const std::byte> buffer) -> bool {
-    std::memcpy(data.data(), buffer.data(), buffer.size_bytes());
-    return true;
-  };
-
-  for (const auto st : state) {
-    (void)st;
-    auto status = reader.visit(reader_fn);
-    benchmark::DoNotOptimize(status);
+  for ([[maybe_unused]] const auto st : state) {
+    const auto status = reader.visit([&data](std::span<const std::byte> frame) -> bool {
+      std::memcpy(data.data(), frame.data(), frame.size_bytes());
+      return true;
+    });
     if (status != Reader::Status::Ok) {
-      throw std::runtime_error("read failed");
+      state.SkipWithError("read failed");
+      break;
     }
     benchmark::ClobberMemory();
   }
