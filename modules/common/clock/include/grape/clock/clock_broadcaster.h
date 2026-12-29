@@ -22,6 +22,7 @@ public:
 
   /// Construct and start the driver
   /// @param config Configuration parameters
+  /// @note Throws if another broadcaster of the same name is running
   explicit ClockBroadcaster(Config config);
 
   /// Assert a tick from the master clock

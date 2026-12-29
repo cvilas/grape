@@ -59,8 +59,8 @@ auto main() -> int {
 
     // wait for signs of life from broadcaster
     static constexpr auto STARTUP_TIMEOUT = std::chrono::milliseconds(5000);
-    if (not clk.waitForNextTick(STARTUP_TIMEOUT)) {
-      std::println("Interrupted or timed out waiting for broadcaster");
+    if (const auto ticked = clk.waitForNextTick(STARTUP_TIMEOUT); not ticked) {
+      std::println("Waiting for broadcaster: {}", ticked.error().message());
       return EXIT_FAILURE;
     }
 
@@ -69,7 +69,11 @@ auto main() -> int {
       const auto now = clk.now();
       const auto wall_now = grape::WallClock::now();
       std::println("Time now: {} (Wall: {})", now, wall_now);
-      clk.sleepUntil(now + LOOP_PERIOD);
+      // a signal ends the sleep early, so the loop can exit
+      if (const auto slept = clk.sleepUntil(now + LOOP_PERIOD); (not slept) and (not s_exit)) {
+        std::println("{}", slept.error().message());
+        return EXIT_FAILURE;
+      }
     }
     return EXIT_SUCCESS;
   } catch (...) {
