@@ -14,7 +14,7 @@
 #include <sys/mman.h>   // for PROT_READ, shm_open, MAP_FAILED, MAP_SHARED
 #include <sys/stat.h>   // for stat, fstat, S_IRGRP, S_IROTH, S_IRUSR, S_IWGRP
 #include <sys/types.h>  // for off_t
-#include <unistd.h>     // for close, ftruncate
+#include <unistd.h>     // for close
 
 #include "grape/utils/scope_guard.h"
 
@@ -36,7 +36,7 @@ auto systemError(const char* call) -> grape::Error {
 }
 
 //-------------------------------------------------------------------------------------------------
-/// A write lock on the whole object: l_start = 0, l_len = 0 means 'to the end, however large'
+// l_start = l_len = 0 covers the whole object
 auto wholeObjectLock() -> struct flock {
   auto lock = flock{};
   lock.l_type = F_WRLCK;
@@ -45,18 +45,16 @@ auto wholeObjectLock() -> struct flock {
 }
 
 //-------------------------------------------------------------------------------------------------
-/// @return true if a region of this size can be created
 constexpr auto isValidSize(std::size_t size) -> bool {
   return (size > 0) and std::in_range<off_t>(size);
 }
 
 //-------------------------------------------------------------------------------------------------
-/// Sizes an empty object and reserves its memory, zero-filled. Unlike with ftruncate(), running out
-/// of memory is an error here, not a SIGBUS at some later write.
+/// Allocates memory upfront, so that later writes cannot fail for lack of it
 auto reserve(int fd, std::size_t size) -> std::expected<void, grape::Error> {
   auto err = EINTR;
   while (err == EINTR) {
-    err = ::posix_fallocate(fd, 0, static_cast<off_t>(size));  // returns the error; errno is unset
+    err = ::posix_fallocate(fd, 0, static_cast<off_t>(size));  // does not set errno
   }
   if (err != 0) {
     const auto code = std::error_code(err, std::system_category());
@@ -66,8 +64,7 @@ auto reserve(int fd, std::size_t size) -> std::expected<void, grape::Error> {
 }
 
 //-------------------------------------------------------------------------------------------------
-/// @return true if the name refers to the object open as fd. The object cannot be freed while fd
-/// is open, so its inode number cannot be reused by another.
+/// @return true if the name refers to the object open as fd
 auto isNamed(const std::string& name, int fd) -> std::expected<bool, grape::Error> {
   const auto named_fd = ::shm_open(name.c_str(), O_RDONLY, 0);
   if (named_fd == -1) {
@@ -80,7 +77,7 @@ auto isNamed(const std::string& name, int fd) -> std::expected<bool, grape::Erro
   struct stat named{};
   struct stat opened{};
   if ((::fstat(named_fd, &named) == -1) or (::fstat(fd, &opened) == -1)) {
-    return std::unexpected(systemError("(fstat) "));  // before close() can change errno
+    return std::unexpected(systemError("(fstat) "));
   }
   return (named.st_dev == opened.st_dev) and (named.st_ino == opened.st_ino);
 }
@@ -182,10 +179,7 @@ auto SharedMemory::own(const std::string& name, std::size_t size)
 
 //-------------------------------------------------------------------------------------------------
 auto SharedMemory::lock(const std::string& name, int oflag) -> std::expected<SharedMemory, Error> {
-  // Between opening the name and locking what it opened, another owner may unlink the name and a
-  // third create it anew: the lock is then on a region the name no longer refers to. Owners unlink
-  // only while holding the lock, so a check made once it is held stays true. Each retry follows
-  // an unlink by another owner.
+  // Retry if the previous owner unlinked the region between opening and locking it here
   while (true) {
     const auto fd = ::shm_open(name.c_str(), oflag, MODE);
     if (fd == -1) {
@@ -221,7 +215,7 @@ auto SharedMemory::unlink() -> std::expected<void, Error> {
   if (owned_.empty()) {
     return std::unexpected(Error{ "(unlink) not owned, or already unlinked" });
   }
-  // Once unlinked, the name may go to another region: never unlink it again from here
+  // Unlink only once, as the name may then refer to another region
   return remove(std::exchange(owned_, {}));
 }
 
@@ -254,7 +248,7 @@ auto SharedMemory::map(Access access) -> std::expected<void, Error> {
 
 //-------------------------------------------------------------------------------------------------
 auto SharedMemory::isLocked() const -> bool {
-  // F_OFD_GETLK reports a lock that would conflict with the one described, without taking it
+  // Reports a conflicting lock, without taking one
   auto lock = wholeObjectLock();
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
   return (fd_ >= 0) && (::fcntl(fd_, F_OFD_GETLK, &lock) == 0) && (lock.l_type != F_UNLCK);
