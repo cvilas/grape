@@ -34,12 +34,14 @@ auto systemError(const char* call) -> grape::Error {
 }
 
 //-------------------------------------------------------------------------------------------------
-// l_start = l_len = 0 covers the whole object
-auto wholeObjectLock() -> struct flock {
-  auto lock = flock{};
-  lock.l_type = F_WRLCK;
-  lock.l_whence = SEEK_SET;
-  return lock;
+constexpr auto wholeObjectLock() -> struct flock {
+  return {
+    .l_type = F_WRLCK,
+    .l_whence = SEEK_SET,
+    .l_start = 0,
+    .l_len = 0,  // to the end
+    .l_pid = 0,
+  };
 }
 
 //-------------------------------------------------------------------------------------------------
