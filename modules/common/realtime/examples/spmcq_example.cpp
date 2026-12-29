@@ -57,18 +57,17 @@ auto main() -> int {
     const auto consumer = [&consumer_count](const std::stop_token& st) {
       const auto consumer_id = consumer_count.fetch_add(1);
 
-      // wait for writer
+      // connect, once there is a producer
       static constexpr auto PRODUCER_WAIT_PERIOD = std::chrono::milliseconds(1000);
-      while (not(st.stop_requested() or grape::spmcq::Reader::exists(NAME))) {
-        std::println("consumer {}: Waiting for producer..", consumer_id);
-        std::this_thread::sleep_for(PRODUCER_WAIT_PERIOD);
-      }
-
-      // connect
       auto buffer = grape::spmcq::Reader::connect(NAME);
-      if (not buffer) {
-        std::println("consumer {}: '{}' - {}", consumer_id, NAME, buffer.error().message());
-        return;
+      while (not buffer) {
+        if (st.stop_requested()) {
+          return;
+        }
+        std::println("consumer {}: Waiting for producer: {}", consumer_id,
+                     buffer.error().message());
+        std::this_thread::sleep_for(PRODUCER_WAIT_PERIOD);
+        buffer = grape::spmcq::Reader::connect(NAME);
       }
 
       // read
