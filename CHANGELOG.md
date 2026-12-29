@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.2.0](https://github.com/cvilas/grape/compare/v1.1.0...v1.2.0) (2026-12-29)
+
+
+### Features
+
+* **base:** adds owned SharedMemory regions ([#448](https://github.com/cvilas/grape/issues/448)) ([b83b203](https://github.com/cvilas/grape/commit/b83b2031d3179610eedba9d73d434c7801d19e0c))
+* **realtime:** lets spmcq readers follow a writer restart ([#428](https://github.com/cvilas/grape/issues/428)) ([8044124](https://github.com/cvilas/grape/commit/8044124129b97054a7d0bce5c3906f61cc7d524a))
+
+
+### Bug Fixes
+
+* **base:** reject invalid shared memory sizes ([#446](https://github.com/cvilas/grape/issues/446)) ([508c8bb](https://github.com/cvilas/grape/commit/508c8bb3eba82572d7e465bf919bf9c2b0ef67e9))
+* **log:** report a failing sink once, not on every flush ([#441](https://github.com/cvilas/grape/issues/441)) ([16ce9bc](https://github.com/cvilas/grape/commit/16ce9bcbfce7d32b4a4d773e2156f54e8922ba46))
+* **serdes:** encodes bool as one byte under C++26 span rules ([5732b4d](https://github.com/cvilas/grape/commit/5732b4dee79bfcb8741c84b1c2471733d8ddc9bf))
+
+
+### Performance Improvements
+
+* **base:** reimplements FIFOBuffer using Dmitry Vyukov's algorithm ([#438](https://github.com/cvilas/grape/issues/438)) ([930693b](https://github.com/cvilas/grape/commit/930693bedd0e2c2874c23523702777c33f116aca))
+* **clock:** wake followers only when a tick concerns them ([#419](https://github.com/cvilas/grape/issues/419)) ([4652537](https://github.com/cvilas/grape/commit/4652537d17466907e5954f2e3139c9a7ed7ac37d))
+* **log:** speed up the log back end ([#426](https://github.com/cvilas/grape/issues/426)) ([7e3d93a](https://github.com/cvilas/grape/commit/7e3d93ad64dd2c5f4c435ba7fcde5d57c94ea0e9))
+
 ## [1.1.0](https://github.com/cvilas/grape/compare/v1.0.0...v1.1.0) (2026-12-12)
 
 
