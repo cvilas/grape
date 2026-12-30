@@ -40,6 +40,9 @@ Modules can be fully self-contained, or depend on other modules or external proj
   - Add Google Benchmark programs with `define_module_bench()`
   - Add test programs in `tests` sub-directory with `define_module_test()`
   - Add executables in `apps` sub-directory with `define_module_app()`
+    - To grant an executable file capabilities, set its `INSTALL_FILE_CAPABILITIES` property, eg:
+      `set_target_properties(<target> PROPERTIES INSTALL_FILE_CAPABILITIES "cap_sys_nice=ep")`.
+      `install` applies them with `setcap`, which needs root. Packages need `setcap` run once unpacked.
   - Add documentation files in `docs` sub-directory.
   - Update the `README.md` with information relevant to other developers or users.
 

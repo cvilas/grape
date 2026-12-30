@@ -2,13 +2,12 @@
 // Copyright (C) 2018 GRAPE Contributors
 //=================================================================================================
 
-#include <array>
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <expected>
-#include <initializer_list>
 #include <print>
 #include <span>
 #include <string>
@@ -23,55 +22,68 @@
 #include "grape/realtime/schedule.h"
 
 //=================================================================================================
-/// Utility to run any application with a user specified priority and CPU affinity
+/// Runs an application with real-time (SCHED_FIFO) priority and, optionally, CPU affinity.
 /// usage:
-/// grape_run_rt --priority=<prio> --cpus=<list,of,cpus> --app=<appln> <appln options>
+/// grape_run_rt [--priority=<1-99>] [--cpus=<list,of,cpus>] -- <appln> <appln options>
 ///
+/// Requires `setcap cap_sys_nice=ep` on this executable, which lets it set real-time priority
+/// without root. The application it runs does not inherit the capability.
 auto main(int argc, char* argv[]) -> int {
   try {
-    static constexpr auto DEFAULT_RT_PRIORITY = 20;
-    static constexpr auto DEFAULT_CPUS = { 1U, 2U };
+    static constexpr auto MIN_PRIORITY = 1;
+    static constexpr auto MAX_PRIORITY = 99;
+    static constexpr auto DEFAULT_PRIORITY = std::uint8_t{ 20 };
     const auto args =
-        grape::conio::ProgramDescription("Application runner")
-            .declareOption<int>("priority", "Application runtime priority", DEFAULT_RT_PRIORITY)
-            .declareOption<std::vector<unsigned int>>("cpus", "CPU core to run on", DEFAULT_CPUS)
-            .declareOption<std::string>("app", "Application to run, with it's options")
-            .parse(argc, const_cast<const char**>(argv));
-    const auto cpus = args.get<std::vector<unsigned int>>("cpus");
-    const auto priority = static_cast<std::uint8_t>(args.get<int>("priority"));
-
-    // Set CPU affinity
-    const auto cpu_set_err = grape::realtime::setCpuAffinity(cpus);
-    if (not cpu_set_err) {
-      std::println("Could not set CPU affinity: {}", cpu_set_err.error().message());
+        grape::conio::ProgramDescription("Runs an application with real-time priority")
+            .declareOption<std::uint8_t>("priority", "Real-time priority [1-99]", DEFAULT_PRIORITY)
+            .declareOption<std::vector<unsigned int>>("cpus", "CPUs to run on. Empty for any", {})
+            .parse(argc, argv);
+    const auto app_args = args.rest().subspan(1);
+    if (app_args.empty()) {
+      std::println(stderr, "No application specified. Usage: {} [options] -- <app> <app options>",
+                   args.rest().front());
       return EXIT_FAILURE;
     }
-    std::println("Assigned CPU: {}", cpus);
+    const auto priority = args.get<std::uint8_t>("priority");
+    if (priority < MIN_PRIORITY or priority > MAX_PRIORITY) {
+      std::println(stderr, "Priority {} is outside [{}, {}]", priority, MIN_PRIORITY, MAX_PRIORITY);
+      return EXIT_FAILURE;
+    }
 
-    // set real-time schedule
+    const auto cpus = args.get<std::vector<unsigned int>>("cpus");
+    if (not cpus.empty()) {
+      const auto cpu_set_err = grape::realtime::setCpuAffinity(cpus);
+      if (not cpu_set_err) {
+        std::println(stderr, "Could not set CPU affinity: {}", cpu_set_err.error().message());
+        return EXIT_FAILURE;
+      }
+      std::println(stderr, "Assigned CPU: {}", cpus);
+    }
+
     const auto is_scheduled = grape::realtime::setSchedule(
         { .policy = grape::realtime::Schedule::Policy::Realtime, .priority = priority });
     if (not is_scheduled) {
-      std::println("Could not set RT schedule: {}", is_scheduled.error().message());
+      std::println(stderr, "Could not set RT schedule: {}", is_scheduled.error().message());
       return EXIT_FAILURE;
     }
-    std::println("Assigned RT priority: {}", priority);
+    std::println(stderr, "Assigned RT priority: {}", priority);
 
     // drop privileges
     if (setuid(getuid()) == -1) {
-      std::println("Setuid failed: {}", std::strerror(errno));  // NOLINT(concurrency-mt-unsafe)
+      // NOLINTNEXTLINE(concurrency-mt-unsafe)
+      std::println(stderr, "Setuid failed: {}", std::strerror(errno));
       return EXIT_FAILURE;
     }
 
-    // run the application
-    const auto app = args.get<std::string>("app");
-    std::println("Executing application: {}", app);
-    auto app_argv = std::array<const char*, 4>{ "/bin/sh", "-c", app.c_str(), nullptr };
+    auto app_argv = std::vector<const char*>(app_args.begin(), app_args.end());
+    app_argv.push_back(nullptr);
+    std::println(stderr, "Executing application: {}", app_argv.front());
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-    execvp(app_argv.at(0), const_cast<char* const*>(app_argv.data()));
+    execvp(app_argv.front(), const_cast<char* const*>(app_argv.data()));
 
     // If execvp returns, it means there was an error
-    std::println("Application failed: {}", std::strerror(errno));  // NOLINT(concurrency-mt-unsafe)
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
+    std::println(stderr, "Application failed: {}", std::strerror(errno));
     return EXIT_FAILURE;
   } catch (...) {
     grape::Exception::print();

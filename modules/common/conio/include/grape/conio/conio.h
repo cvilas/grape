@@ -6,10 +6,12 @@
 
 namespace grape::conio {
 
-/// @return true if key was pressed on the terminal console. use getch() to read the key stroke.
+/// @return true if input is waiting on the terminal console, without blocking. Use getch() to read
+/// it. In the default line-buffered mode, input is only waiting once Enter is pressed.
 auto kbhit() -> bool;
 
-/// @return Code for the last keypress from the terminal console without blocking
+/// @return Code for the next keypress from the terminal console, unbuffered and unechoed. Blocks
+/// until a key is pressed.
 auto getch() -> int;
 
 }  // namespace grape::conio

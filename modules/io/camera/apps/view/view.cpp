@@ -148,7 +148,7 @@ auto SDL_AppInit(void** appstate, int argc, char* argv[]) -> SDL_AppResult {
 
     const auto args = grape::conio::ProgramDescription("Camera viewer application")
                           .declareOption<std::string>("hint", "Part of camera name to match", "")
-                          .parse(argc, const_cast<const char**>(argv));
+                          .parse(argc, argv);
 
     const auto camera_name_hint = args.get<std::string>("hint");
 

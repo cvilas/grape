@@ -179,7 +179,7 @@ auto main(int argc, char* argv[]) -> int {
         grape::conio::ProgramDescription("Camera publisher application")
             .declareOption<std::string>("config", "Configuration file", "camera_pub/config.lua")
             .declareOption<std::string>("log_level", "Log severity level", "Info")
-            .parse(argc, const_cast<const char**>(argv));
+            .parse(argc, argv);
 
     const auto& maybe_log_level =
         grape::enums::cast<grape::log::Severity>(args.get<std::string>("log_level"));

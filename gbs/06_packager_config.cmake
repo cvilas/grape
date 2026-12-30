@@ -40,6 +40,6 @@ include(CPack)
 add_custom_target(
   pack
   COMMENT "Build and package all artifacts for deployment"
-  COMMAND ${CMAKE_COMMAND} -E env cpack
+  COMMAND ${CMAKE_CPACK_COMMAND}
   WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )
