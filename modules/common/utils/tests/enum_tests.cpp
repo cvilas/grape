@@ -45,5 +45,13 @@ static_assert(cast<Color>("Blue") == Color::Blue);
 static_assert(cast<Color>("Black") == Color::Black);
 static_assert(cast<Color>("White") == Color::White);
 static_assert(not cast<Color>("Red--").has_value());
+static_assert(not cast<Color>("").has_value());
+
+// Enumerations in anonymous namespaces, with the default range
+enum class Mode : std::uint8_t { Idle, Active };
+static_assert(name(Mode::Active) == "Active");
+static_assert(cast<Mode>("Active") == Mode::Active);
+static_assert(
+    name(static_cast<Mode>(2)).empty());  // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
 
 }  // namespace

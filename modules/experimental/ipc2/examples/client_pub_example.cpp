@@ -13,7 +13,6 @@
 #include "grape/exception.h"
 #include "grape/ipc2/common.h"
 #include "grape/ipc2/session.h"
-#include "grape/utils/ip.h"
 
 //=================================================================================================
 // Example program that creates a 'client' publisher. Clients connect to other peers and clients

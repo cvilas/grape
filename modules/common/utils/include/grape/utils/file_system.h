@@ -27,7 +27,8 @@ namespace grape::utils {
 /// @return Name of the program being executed
 [[nodiscard]] auto getProgramName() -> std::string;
 
-/// @return Full path to current user's home directory
+/// @return Full path to current user's home directory: $HOME if set, else from the user database,
+/// else the root directory
 [[nodiscard]] auto getUserHomePath() -> std::filesystem::path;
 
 /// @return Ordered list of 'standard' search paths for supporting data files (config, models, etc)

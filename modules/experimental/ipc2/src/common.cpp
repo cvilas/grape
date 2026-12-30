@@ -37,7 +37,7 @@ auto Locator::fromString(const std::string& loc_str) -> std::optional<Locator> {
   if (addr_str.front() == '[' && addr_str.back() == ']') {
     addr_str = addr_str.substr(1, addr_str.length() - 2);
   }
-  const auto addr = utils::IPAddress::fromString(addr_str);
+  const auto addr = IPAddress::fromString(addr_str);
   if (not addr) {
     return std::nullopt;
   }

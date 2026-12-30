@@ -13,19 +13,20 @@
 
 #pragma once
 
-#include <istream>
+#include <array>
+#include <cstddef>
 #include <optional>
-#include <ostream>
-#include <string>
+#include <string_view>
 #include <type_traits>
+#include <utility>
 
 #include "grape/utils/detail/enums_detail.h"
 
 namespace grape::enums {
 
 //-------------------------------------------------------------------------------------------------
-/// Sets default range of values an enum can take. Users can override with a specialisation for the
-/// type as follows (also see example programs)
+/// Sets default range of values an enum can take. Enumerators outside the range have no name. Users
+/// can override with a specialisation for the type as follows (also see example programs)
 ///
 /// enum class Color { Red = -2, Green, Blue, Black, White };
 ///
@@ -36,26 +37,32 @@ namespace grape::enums {
 /// };
 ///
 template <typename Enum>
-  requires std::is_enum_v<Enum>
+  requires std::is_scoped_enum_v<Enum>
 struct Range {
-  static constexpr auto DEFAULT_MIN = 0;
-  static constexpr auto DEFAULT_MAX = 7;
-  static constexpr int MIN = DEFAULT_MIN;
-  static constexpr int MAX = DEFAULT_MAX;
+  static constexpr int MIN = 0;
+  static constexpr int MAX = 7;
 };
 
 //-------------------------------------------------------------------------------------------------
 /// Generates a list containing string representations for values in an enum type
 template <typename Enum>
-  requires std::is_enum_v<Enum>
-static constexpr auto NAMES_LIST = ([]<auto... Es>(std::integer_sequence<int, Es...>) -> auto {
-  return std::array{ detail::extractAndAllocateEnumeratorName<static_cast<Enum>(Es)>()... };
-})(detail::make_integer_range<Range<Enum>::MIN, Range<Enum>::MAX + 1>{});
+  requires std::is_scoped_enum_v<Enum>
+inline constexpr auto NAMES_LIST = []<int... Offsets>(std::integer_sequence<int, Offsets...>) {
+  static constexpr auto MIN = Range<Enum>::MIN;
+  static constexpr auto MAX = Range<Enum>::MAX;
+  if constexpr (std::in_range<std::underlying_type_t<Enum>>(MAX + 1)) {
+    static_assert(detail::extractEnumeratorName<static_cast<Enum>(MAX + 1)>().empty(),
+                  "The enum has values above Range::MAX. Specialise grape::enums::Range for it");
+  }
+  return std::array{
+    detail::extractAndAllocateEnumeratorName<static_cast<Enum>(MIN + Offsets)>()...
+  };
+}(std::make_integer_sequence<int, Range<Enum>::MAX - Range<Enum>::MIN + 1>{});
 
 //-------------------------------------------------------------------------------------------------
 /// Returns the string representation for a value in an enumeration
 template <typename Enum>
-  requires std::is_enum_v<Enum>
+  requires std::is_scoped_enum_v<Enum>
 constexpr auto name(Enum val) -> std::string_view {
   const auto idx = static_cast<std::size_t>(static_cast<int>(val) - Range<Enum>::MIN);
   if (idx < NAMES_LIST<Enum>.size()) {
@@ -65,41 +72,20 @@ constexpr auto name(Enum val) -> std::string_view {
 }
 
 //-------------------------------------------------------------------------------------------------
-// Returns the enumeration from string representation.
+/// Returns the enumeration from string representation.
 template <typename Enum>
-  requires std::is_enum_v<Enum>
+  requires std::is_scoped_enum_v<Enum>
 constexpr auto cast(std::string_view str_name) -> std::optional<Enum> {
-  auto ival = std::underlying_type_t<Enum>{};
+  auto value = Range<Enum>::MIN;
   for (const auto& name : NAMES_LIST<Enum>) {
-    if (name == str_name) {
+    // values in the range that are not enumerators have empty names
+    if (name == str_name and not name.empty()) {
       // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-      return static_cast<Enum>(ival + Range<Enum>::MIN);
+      return static_cast<Enum>(value);
     }
-    ++ival;
+    ++value;
   }
   return std::nullopt;
 }
 
-//-------------------------------------------------------------------------------------------------
-/// Output stream operator for enum types using static reflection
-template <typename Enum>
-  requires std::is_enum_v<Enum>
-auto operator<<(std::ostream& os, Enum val) -> std::ostream& {
-  return os << name(val);
-}
-
-//-------------------------------------------------------------------------------------------------
-/// Input stream operator for enum types using static reflection
-template <typename Enum>
-  requires std::is_enum_v<Enum>
-auto operator>>(std::istream& is, Enum& val) -> std::istream& {
-  if (auto str = std::string{}; is >> str) {
-    if (const auto opt = cast<Enum>(str); opt.has_value()) {
-      val = *opt;
-    } else {
-      is.setstate(std::ios::failbit);
-    }
-  }
-  return is;
-}
 }  // namespace grape::enums
