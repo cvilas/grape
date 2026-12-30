@@ -9,16 +9,16 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <format>
 #include <memory>
+#include <mutex>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_events.h>
@@ -41,7 +41,6 @@
 #include "grape/log/severity.h"
 #include "grape/log/sinks/console_sink.h"
 #include "grape/log/syslog.h"
-#include "grape/mpscq.h"
 #include "grape/utils/enums.h"
 #include "grape/utils/file_system.h"
 #include "grape/wall_clock.h"
@@ -68,12 +67,13 @@ private:
   void onDecompressedFrame(const ImageFrame& frame);
   void onPublisherMatch(const ipc::Match& match);
 
-  std::atomic_bool mark_queue_for_deletion_ = false;
-  std::unique_ptr<MPSCQueue> queue_;
+  std::mutex mutex_;
+  std::vector<std::byte> latest_;   //!< Last received sample. Replaced if not consumed in time
+  std::vector<std::byte> current_;  //!< Sample being processed
+  bool save_snapshot_ = false;
   Display display_;
   Decompressor decompressor_;
   ipc::RawSubscriber subscriber_;
-  std::atomic_bool save_snapshot_ = false;
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -86,84 +86,31 @@ Subscriber::Subscriber(const std::string& topic)
 
 //-------------------------------------------------------------------------------------------------
 void Subscriber::onReceivedSample(const ipc::Sample& sample) {
-  if (mark_queue_for_deletion_) {
-    // Queue is in the process of being deleted. Drop incoming samples until it is reset
-    return;
+  auto is_consumed = false;
+  {
+    const auto lock = std::unique_lock{ mutex_ };
+    is_consumed = latest_.empty();
+    latest_.assign(sample.data.begin(), sample.data.end());
   }
-
-  // create queue on first sample
-  static constexpr auto SAMPLE_SIZE_OFFSET = sizeof(std::size_t);
-  if (not queue_) {
-    static constexpr auto NUM_SAMPLES = 10U;
-    const auto max_sample_size = sample.data.size_bytes() * 2U;
-    const auto queue_config = MPSCQueue::Config{
-      .frame_length = SAMPLE_SIZE_OFFSET + max_sample_size,
-      .num_frames = NUM_SAMPLES,
-    };
-    queue_ = std::make_unique<MPSCQueue>(queue_config);
-    syslog::Note("Queue created: {} samples, {} bytes per sample", queue_config.num_frames,
-                 queue_config.frame_length);
-  }
-
-  // define sample writer
-  auto is_queue_frame_size_sufficient = true;
-  const auto sample_writer = [&](std::span<std::byte> frame) {
-    const auto sample_len = sample.data.size_bytes();
-    is_queue_frame_size_sufficient = (frame.size_bytes() >= SAMPLE_SIZE_OFFSET + sample_len);
-    if (not is_queue_frame_size_sufficient) {
-      return;
-    }
-    std::memcpy(frame.data(), &sample_len, SAMPLE_SIZE_OFFSET);
-    std::memcpy(&frame.at(SAMPLE_SIZE_OFFSET), sample.data.data(), sample_len);
-  };
-
-  // Copy sample into queue
-  const auto write_succeeded = queue_->visitToWrite(sample_writer);
-  if (not is_queue_frame_size_sufficient) {
-    syslog::Error("Frame dropped: queue frame size insufficient");
-    // Mark current queue as invalid. We can't reset and recreate queue here as the display thread
-    // concurrently accesses it. Mark it as invalid here, so both threads stop interacting with it
-    // until the queue is reset. In a subsequent call, this method will recreate the queue.
-    mark_queue_for_deletion_ = true;
-    return;
-  }
-  if (not write_succeeded) {
-    syslog::Error("Frame dropped: queue full");
-    return;
+  if (is_consumed) {  // otherwise, main loop has been notified already
+    auto event = SDL_Event{ .type = SDL_EVENT_USER };
+    std::ignore = SDL_PushEvent(&event);
   }
 }
 
 //-------------------------------------------------------------------------------------------------
 void Subscriber::update() {
-  if (mark_queue_for_deletion_) {
-    queue_.reset();
-    mark_queue_for_deletion_ = false;
+  {
+    const auto lock = std::unique_lock{ mutex_ };
+    std::swap(latest_, current_);
   }
-
-  if (not queue_) {
+  if (current_.empty()) {
     return;
   }
-
-  // define frame reader
-  const auto frame_reader = [&](std::span<const std::byte> data) {
-    if (data.size_bytes() < sizeof(std::size_t)) {
-      return;
-    }
-    static constexpr auto SAMPLE_SIZE_OFFSET = sizeof(std::size_t);
-    std::size_t frame_len = 0;
-    std::memcpy(&frame_len, data.data(), SAMPLE_SIZE_OFFSET);
-    if (frame_len + SAMPLE_SIZE_OFFSET > data.size_bytes()) {
-      return;
-    }
-    const auto frame_data = data.subspan(SAMPLE_SIZE_OFFSET, frame_len);
-    if (not decompressor_.decompress(frame_data)) {
-      syslog::Error("Decompression failed!");
-    }
-  };
-
-  // process all pending frames
-  while (queue_->visitToRead(frame_reader)) {
+  if (not decompressor_.decompress(current_)) {
+    syslog::Error("Decompression failed!");
   }
+  current_.clear();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -266,27 +213,30 @@ auto main(int argc, char* argv[]) -> int {
     const auto topic = args.get<std::string>("topic");
     grape::syslog::Note("Subscribing to images on topic: '{}'", topic);
 
-    auto subscriber = grape::camera::Subscriber(topic);
+    auto subscriber = std::make_unique<grape::camera::Subscriber>(topic);
 
-    // Main event loop
+    // Main event loop. Samples wake it up. Timeout is for noticing exit signals
+    static constexpr auto EVENT_WAIT_TIMEOUT_MS = 100;
     SDL_Event event;
     while (not s_exit) {
-      while (SDL_PollEvent(&event)) {
+      for (auto pending = SDL_WaitEventTimeout(&event, EVENT_WAIT_TIMEOUT_MS); pending;
+           pending = SDL_PollEvent(&event)) {
         if (event.type == SDL_EVENT_QUIT) {
           s_exit = true;
         }
 
         if (event.type == SDL_EVENT_KEY_DOWN) {
           if (event.key.scancode == SDL_SCANCODE_S) {
-            subscriber.saveImage();
+            subscriber->saveImage();
           }
           if (event.key.scancode == SDL_SCANCODE_T) {
-            subscriber.toggleTimestamp();
+            subscriber->toggleTimestamp();
           }
         }
       }
-      subscriber.update();
+      subscriber->update();
     }
+    subscriber.reset();
     SDL_Quit();
     grape::syslog::Info("Quit!");
     return EXIT_SUCCESS;

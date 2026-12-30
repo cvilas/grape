@@ -67,7 +67,11 @@ define_module_library(
   NAME rpi_camera
   SOURCES ${SOURCES}
   PUBLIC_HEADERS ${HEADERS}
-  PUBLIC_LINK_LIBS "grape::camera;PkgConfig::LIBCAMERA")
+  PUBLIC_LINK_LIBS "grape::camera;PkgConfig::LIBCAMERA"
+  PRIVATE_LINK_LIBS "SDL3::SDL3")
+
+# gcc 16 reports false array-bounds errors in code inlined from libcamera headers
+target_compile_options(grape_rpi_camera PRIVATE $<$<CXX_COMPILER_ID:GNU>:-Wno-array-bounds>)
 
 add_subdirectory(apps)
 add_subdirectory(examples)

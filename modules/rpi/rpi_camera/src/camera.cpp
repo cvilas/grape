@@ -5,6 +5,7 @@
 #include "grape/rpi/camera.h"
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 
 #include <SDL3/SDL_pixels.h>
@@ -318,7 +319,10 @@ void Camera::acquire() {
     return;
   }
 
-  const auto timestamp = WallClock::now();
+  // Capture time from the driver is on the steady clock
+  const auto capture_time = std::chrono::nanoseconds{ buffer->metadata().timestamp };
+  const auto age = std::chrono::steady_clock::now().time_since_epoch() - capture_time;
+  const auto timestamp = WallClock::now() - age;
   const auto& stream_config = impl_->config->at(0);
 
   // Map buffer data

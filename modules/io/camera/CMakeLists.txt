@@ -22,6 +22,8 @@ define_module_library(
   NAME camera
   SOURCES ${SOURCES}
   PUBLIC_HEADERS ${HEADERS}
-  PUBLIC_LINK_LIBS "grape::log;grape::ipc;SDL3::SDL3;LZ4::lz4")
+  PUBLIC_LINK_LIBS "grape::log"
+  PRIVATE_LINK_LIBS "SDL3::SDL3;LZ4::lz4")
 
 add_subdirectory(apps)
+add_subdirectory(tests)
