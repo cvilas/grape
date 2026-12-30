@@ -4,7 +4,7 @@
 
 declare_module(
   NAME log
-  DEPENDS_ON_MODULES "base"
+  DEPENDS_ON_MODULES "base;utils"
   DEPENDS_ON_EXTERNAL_PROJECTS "")
 
 # library sources
@@ -24,7 +24,7 @@ set(SOURCES src/default_formatter.cpp src/logger.cpp src/sink.cpp src/syslog.cpp
 # library target
 define_module_library(
   NAME log
-  PUBLIC_LINK_LIBS "grape::base"
+  PUBLIC_LINK_LIBS "grape::base;grape::utils"
   PRIVATE_LINK_LIBS ""
   SOURCES ${SOURCES}
   PUBLIC_HEADERS ${HEADERS}

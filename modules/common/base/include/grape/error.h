@@ -6,8 +6,8 @@
 
 #include <source_location>
 
+#include "grape/compiler_attributes.h"
 #include "grape/fixed_string.h"
-#include "grape/utils/attributes.h"
 
 namespace grape {
 

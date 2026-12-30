@@ -4,7 +4,7 @@
 
 // Compile-time tests: a failure breaks the build
 
-#include "grape/utils/utils.h"
+#include "grape/type_name.h"
 
 namespace my_ns {
 template <typename T>
@@ -13,8 +13,7 @@ struct CustomType {};  // NOLINT(misc-use-internal-linkage)
 
 namespace {
 
-static_assert(grape::utils::truncate("/path/to/some/file.txt", "to", ".txt") == "to/some/file");
-static_assert(grape::utils::getTypeName<int>() == "int");
-static_assert(grape::utils::getTypeName<my_ns::CustomType<int>>() == "my_ns::CustomType<int>");
+static_assert(grape::getTypeName<int>() == "int");
+static_assert(grape::getTypeName<my_ns::CustomType<int>>() == "my_ns::CustomType<int>");
 
 }  // namespace

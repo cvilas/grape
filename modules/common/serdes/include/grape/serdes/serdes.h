@@ -15,8 +15,8 @@
 #include <variant>
 #include <vector>
 
+#include "grape/compiler_attributes.h"
 #include "grape/serdes/concepts.h"
-#include "grape/utils/attributes.h"
 
 namespace grape::serdes {
 

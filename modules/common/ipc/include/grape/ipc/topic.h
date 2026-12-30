@@ -9,7 +9,7 @@
 #include <string>
 
 #include "grape/ipc/qos.h"
-#include "grape/utils/utils.h"
+#include "grape/type_name.h"
 
 namespace grape::ipc {
 
@@ -45,7 +45,7 @@ template <TopicAttributes TopicAttr>
 constexpr auto toTopic(const TopicAttr& topic_attr) -> Topic {
   return Topic{
     .name = topic_attr.topicName(),
-    .type_name = std::string{ utils::getTypeName<typename TopicAttr::DataType>() },
+    .type_name = std::string{ getTypeName<typename TopicAttr::DataType>() },
   };
 }
 

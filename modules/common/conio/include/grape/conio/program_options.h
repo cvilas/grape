@@ -13,11 +13,11 @@
 #include <type_traits>
 #include <utility>
 
+#include "grape/compiler_attributes.h"
 #include "grape/conio/string_streamable.h"
 #include "grape/exception.h"
-#include "grape/utils/attributes.h"
+#include "grape/type_name.h"
 #include "grape/utils/enums.h"
-#include "grape/utils/utils.h"
 
 namespace grape::conio {
 
@@ -120,7 +120,7 @@ constexpr auto ProgramDescription::declareOption(this auto&& self GRAPE_LIFETIME
   if (key == HELP_KEY) {
     panic(std::format("'{}' is a reserved option key", key));
   }
-  constexpr auto TYPE_NAME = utils::getTypeName<T>();
+  constexpr auto TYPE_NAME = getTypeName<T>();
   const auto insert_result = self.options_.try_emplace(
       std::string(key), CheckedOption{
                .option = {
@@ -154,7 +154,7 @@ constexpr auto ProgramDescription::declareOption(this auto&& self GRAPE_LIFETIME
       return std::format("{}", val);
     }
   };
-  constexpr auto TYPE_NAME = utils::getTypeName<T>();
+  constexpr auto TYPE_NAME = getTypeName<T>();
   const auto default_value_str = to_string(default_value);
   const auto insert_result = self.options_.try_emplace(
       std::string(key), CheckedOption{
@@ -194,7 +194,7 @@ constexpr auto ProgramOptions::get(std::string_view key) const -> T {
     panic(std::format("Undeclared option: {}", key));
   }
 
-  if (it->second.type != utils::getTypeName<T>()) {
+  if (it->second.type != getTypeName<T>()) {
     panic(std::format("Type mismatch for option: {}", key));
   }
 

@@ -2,4 +2,7 @@
 # Copyright (C) 2023 GRAPE Contributors
 # =================================================================================================
 
-define_module_app(NAME run_rt SOURCES run_rt.cpp)
+define_module_app(
+  NAME run_rt
+  SOURCES run_rt.cpp
+  PUBLIC_LINK_LIBS grape::conio)

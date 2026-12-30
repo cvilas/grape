@@ -4,7 +4,7 @@
 
 declare_module(
   NAME camera
-  DEPENDS_ON_MODULES "ipc;log;conio;script"
+  DEPENDS_ON_MODULES "utils;ipc;log;conio;script"
   DEPENDS_ON_EXTERNAL_PROJECTS "SDL3;lz4")
 
 find_package(SDL3 ${SDL3_VERSION_REQUIRED} REQUIRED)

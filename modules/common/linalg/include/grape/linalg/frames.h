@@ -12,9 +12,9 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "grape/compiler_attributes.h"
 #include "grape/linalg/matrix.h"
 #include "grape/linalg/quaternion.h"
-#include "grape/utils/attributes.h"
 
 namespace grape::linalg {
 

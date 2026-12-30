@@ -10,7 +10,7 @@
 #include <span>
 #include <string_view>
 
-#include "grape/utils/attributes.h"
+#include "grape/compiler_attributes.h"
 
 namespace grape {
 

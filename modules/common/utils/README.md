@@ -2,8 +2,11 @@
 
 ## Brief
 
-Utilities library.
+Utilities library, with no dependency on other modules.
 
 ## Detailed description
 
-Provides a set of common and often-used functionality across the codebase.
+- [`enums.h`](include/grape/utils/enums.h): Enum to string conversion and stream operators
+- [`file_system.h`](include/grape/utils/file_system.h): Host and program information, and
+  configuration file search paths
+- [`ip.h`](include/grape/utils/ip.h): IP address parsing and formatting

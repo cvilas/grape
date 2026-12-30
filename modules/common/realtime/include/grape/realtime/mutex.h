@@ -8,9 +8,9 @@
 
 #include <pthread.h>
 
+#include "grape/compiler_attributes.h"
 #include "grape/exception.h"
-#include "grape/utils/attributes.h"
-#include "grape/utils/scope_guard.h"
+#include "grape/scope_guard.h"
 
 namespace grape::realtime {
 

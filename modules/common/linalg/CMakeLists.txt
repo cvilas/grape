@@ -4,7 +4,7 @@
 
 declare_module(
   NAME linalg
-  DEPENDS_ON_MODULES "utils"
+  DEPENDS_ON_MODULES "base"
   DEPENDS_ON_EXTERNAL_PROJECTS "")
 
 # library sources
@@ -15,7 +15,7 @@ set(PUBLIC_HEADERS include/grape/linalg/frames.h include/grape/linalg/matrix.h
 # library target
 define_module_library(
   NAME linalg
-  PUBLIC_LINK_LIBS grape::utils
+  PUBLIC_LINK_LIBS grape::base
   PRIVATE_LINK_LIBS ""
   SOURCES ${SOURCES}
   PUBLIC_HEADERS ${PUBLIC_HEADERS}

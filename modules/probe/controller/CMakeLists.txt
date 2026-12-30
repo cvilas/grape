@@ -4,7 +4,7 @@
 
 declare_module(
   NAME probe_controller
-  DEPENDS_ON_MODULES "realtime"
+  DEPENDS_ON_MODULES "base;utils"
   DEPENDS_ON_EXTERNAL_PROJECTS "")
 
 # library sources
@@ -15,7 +15,7 @@ set(SOURCES src/controller.cpp)
 # library target
 define_module_library(
   NAME probe_controller
-  PUBLIC_LINK_LIBS "grape::realtime"
+  PUBLIC_LINK_LIBS "grape::base;grape::utils"
   PRIVATE_LINK_LIBS ""
   SOURCES ${SOURCES}
   PUBLIC_HEADERS ${HEADERS}

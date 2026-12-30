@@ -4,7 +4,7 @@
 
 declare_module(
   NAME ipc
-  DEPENDS_ON_MODULES "base;serdes;conio"
+  DEPENDS_ON_MODULES "base;utils;serdes;conio"
   DEPENDS_ON_EXTERNAL_PROJECTS "eCAL")
 
 find_package(eCAL ${ECAL_VERSION_REQUIRED} REQUIRED)
@@ -30,7 +30,7 @@ set(SOURCES src/default_config.h src/discovery.cpp src/session.cpp src/raw_publi
 # library target
 define_module_library(
   NAME ipc
-  PUBLIC_LINK_LIBS "grape::base;grape::serdes;eCAL::core"
+  PUBLIC_LINK_LIBS "grape::base;grape::utils;grape::serdes;eCAL::core"
   PRIVATE_LINK_LIBS ""
   SOURCES ${SOURCES}
   PUBLIC_HEADERS ${HEADERS}

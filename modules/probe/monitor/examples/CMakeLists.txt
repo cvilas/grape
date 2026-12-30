@@ -17,7 +17,7 @@ apply_clang_format(implot_demo)
 
 add_executable(implot_example EXCLUDE_FROM_ALL implot_example.cpp)
 target_link_libraries(implot_example PRIVATE implot::implot imgui::sdl3 imgui::sdlrenderer3
-                                             grape::utils)
+                                             grape::base)
 set_target_properties(implot_example PROPERTIES CXX_CLANG_TIDY "")
 apply_clang_format(implot_example)
 

@@ -4,7 +4,7 @@
 
 declare_module(
   NAME realtime
-  DEPENDS_ON_MODULES "base;conio"
+  DEPENDS_ON_MODULES "base;utils;conio"
   DEPENDS_ON_EXTERNAL_PROJECTS "")
 
 # library sources
@@ -16,7 +16,7 @@ set(SOURCES src/schedule.cpp src/spmcq.cpp)
 # library target
 define_module_library(
   NAME realtime
-  PUBLIC_LINK_LIBS "grape::base;grape::conio"
+  PUBLIC_LINK_LIBS "grape::base;grape::utils"
   PRIVATE_LINK_LIBS ""
   SOURCES ${SOURCES}
   PUBLIC_HEADERS ${HEADERS}

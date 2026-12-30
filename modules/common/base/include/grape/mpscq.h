@@ -12,8 +12,8 @@
 #include <span>
 #include <vector>
 
+#include "grape/cpu.h"
 #include "grape/exception.h"
-#include "grape/utils/cpu.h"
 
 namespace grape {
 

@@ -2,18 +2,33 @@
 // Copyright (C) 2023 GRAPE Contributors
 //=================================================================================================
 
-#include "grape/utils/stacktrace.h"
+#include "grape/stacktrace.h"
 
 #include <array>
 #include <cstdlib>
 #include <memory>
+#include <string>
 #include <utility>
 
+#include <cxxabi.h>
 #include <execinfo.h>
 
-#include "grape/utils/utils.h"
+namespace grape {
 
-namespace grape::utils {
+namespace {
+
+//-------------------------------------------------------------------------------------------------
+// Transforms C++ ABI identifiers to names used in the source code
+auto demangle(const char* mangled_name) -> std::string {
+  auto status = -1;
+  const auto result = std::unique_ptr<char, void (*)(void*)>{
+    abi::__cxa_demangle(mangled_name, nullptr, nullptr, &status),  //
+    std::free                                                      //
+  };
+  return { (status == 0) ? result.get() : mangled_name };
+}
+
+}  // namespace
 
 //-------------------------------------------------------------------------------------------------
 auto StackTrace::current() -> StackTrace {
@@ -33,7 +48,7 @@ auto StackTrace::current() -> StackTrace {
 
     if (name_begin != std::string::npos && name_end != std::string::npos) {
       const auto mangled_name = symbol_str.substr(name_begin + 1, name_end - name_begin - 1);
-      const auto demangled = utils::demangle(mangled_name.c_str());
+      const auto demangled = demangle(mangled_name.c_str());
       const auto prefix = symbol_str.substr(0, name_begin + 1);
       const auto suffix = symbol_str.substr(name_end);
       symbol_str = prefix;
@@ -52,4 +67,4 @@ auto StackTrace::trace() const -> std::span<const std::string> {
   return symbol_list_;
 }
 
-}  // namespace grape::utils
+}  // namespace grape
