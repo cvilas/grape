@@ -582,6 +582,30 @@ endfunction()
 #  - <project>_<module>-config.cmake
 #  - <project>_<module>-config-version.cmake
 #  - <project>_<module>-targets.cmake
+# Sets the file capabilities in an executable's INSTALL_FILE_CAPABILITIES property (eg:
+# cap_sys_nice=ep) on its installed file. Capabilities do not survive packaging, so the pack target
+# prints the setcap command to run once unpacked.
+function(install_file_capabilities target)
+  get_target_property(caps ${target} INSTALL_FILE_CAPABILITIES)
+  if(NOT caps)
+    return()
+  endif()
+  set(name $<TARGET_FILE_NAME:${target}>)
+  install(CODE "
+    if(\"\$ENV{DESTDIR}\" STREQUAL \"\")
+      set(file \"\${CMAKE_INSTALL_PREFIX}/bin/${name}\")
+      execute_process(COMMAND setcap ${caps} \${file} RESULT_VARIABLE rc ERROR_VARIABLE err
+                      ERROR_STRIP_TRAILING_WHITESPACE)
+      if(NOT rc EQUAL 0)
+        message(WARNING \"Could not set ${caps} on \${file} (\${rc} \${err}). As root, run \"
+                        \"'setcap ${caps} \${file}'\")
+      endif()
+    endif()" COMPONENT runtime)
+  add_custom_command(TARGET pack POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E echo "Once unpacked, run: sudo setcap ${caps} <prefix>/bin/${name}"
+    VERBATIM)
+endfunction()
+
 function(install_modules)
   get_property(_enabled_modules_list GLOBAL PROPERTY ENABLED_MODULES)
   foreach(module IN LISTS _enabled_modules_list)
@@ -627,6 +651,9 @@ function(install_modules)
         install(TARGETS ${INSTALL_MODULE_EXE_TARGETS}
           EXPORT ${INSTALL_MODULE_NAME}-targets
           RUNTIME DESTINATION bin COMPONENT runtime)
+        foreach(target IN LISTS INSTALL_MODULE_EXE_TARGETS)
+          install_file_capabilities(${target})
+        endforeach()
       endif()
       if(INSTALL_MODULE_LIB_TARGETS)
         install(TARGETS ${INSTALL_MODULE_LIB_TARGETS}
