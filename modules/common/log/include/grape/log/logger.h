@@ -16,9 +16,9 @@
 #include <type_traits>
 #include <utility>  // for forward
 
-#include "grape/fifo_buffer.h"
 #include "grape/log/config.h"
 #include "grape/log/record.h"
+#include "grape/mpscq.h"
 #include "grape/wall_clock.h"
 
 namespace grape::log {
@@ -80,7 +80,7 @@ private:
   void flush() noexcept;
 
   // queue_ is cache-line aligned, so it goes first to avoid padding the members before it
-  FIFOBuffer queue_;
+  MPSCQueue queue_;
   struct Backend;
   std::unique_ptr<Backend> backend_{ nullptr };
   Config config_{};

@@ -6,7 +6,7 @@
 #include <cstring>
 #include <print>
 
-#include "grape/fifo_buffer.h"
+#include "grape/mpscq.h"
 #include "grape/realtime/schedule.h"
 #include "grape/realtime/thread.h"
 #include "grape/rpi/sense_hat/inertial_sensor.h"
@@ -42,9 +42,9 @@ auto main() -> int {
       std::println("Unable to set CPU affinity (main): {}", is_main_cpu_set.error().message());
     }
 
-    // A lock-free buffer to pass data from IMU reading thread to main thread
+    // A lock-free queue to pass data from IMU reading thread to main thread
     static constexpr auto QUEUE_CAPACITY = 64U;
-    auto sample_buffer = grape::FIFOBuffer(grape::FIFOBuffer::Config{
+    auto sample_queue = grape::MPSCQueue(grape::MPSCQueue::Config{
         .frame_length = sizeof(grape::rpi::sense_hat::ImuSample),
         .num_frames = QUEUE_CAPACITY,
     });
@@ -77,7 +77,7 @@ auto main() -> int {
       return true;
     };
 
-    task_config.process = [&imu, &sample_buffer] -> bool {
+    task_config.process = [&imu, &sample_queue] -> bool {
       // read the IMU
       auto maybe_sample = imu.read();
       if (not maybe_sample) {
@@ -85,12 +85,12 @@ auto main() -> int {
         return false;
       }
 
-      // Push raw IMU data to buffer read by main thread
+      // Push raw IMU data to queue read by main thread
       const auto writer = [&maybe_sample](std::span<std::byte> frame) {
         std::memcpy(frame.data(), &*maybe_sample, frame.size_bytes());
       };
-      if (not sample_buffer.visitToWrite(writer)) {
-        std::println("FIFO full");
+      if (not sample_queue.visitToWrite(writer)) {
+        std::println("Queue full");
       }
 
       return true;
@@ -110,7 +110,7 @@ auto main() -> int {
     static constexpr auto LOG_PERIOD = std::chrono::seconds(1);
     auto next_log_time = grape::WallClock::now();
     while (not s_exit.test()) {
-      if (sample_buffer.visitToRead(reader)) {
+      if (sample_queue.visitToRead(reader)) {
         if (sample.timestamp < next_log_time) {
           continue;
         }

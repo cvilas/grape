@@ -18,32 +18,32 @@
 namespace grape {
 
 //=================================================================================================
-/// Lock-free, non-blocking, multi-producer-single-consumer in-place modifiable raw FIFO buffer
+/// Lock-free, non-blocking, multi-producer-single-consumer queue of raw frames, modifiable in-place
 ///
 /// Implementation follows Dmitry Vyukov's bounded MPMC queue, specialised for a single consumer.
 ///
-class FIFOBuffer {  // NOLINT(clang-analyzer-optin.performance.Padding)
+class MPSCQueue {  // NOLINT(clang-analyzer-optin.performance.Padding)
 public:
-  /// Buffer configuration options
+  /// Queue configuration options
   struct Config {
     std::size_t frame_length;  //!< Length of a single frame in bytes
-    std::size_t num_frames;    //!< Number of frames in the buffer
+    std::size_t num_frames;    //!< Number of frames in the queue
   };
 
-  /// Construct a buffer with the specified options
-  explicit FIFOBuffer(const Config& options);
+  /// Construct a queue with the specified options
+  explicit MPSCQueue(const Config& options);
 
   /// Attempt to write a frame in-place without blocking.
   /// @param func Writing function: `void(std::span<std::byte>)`
   /// @note Can be called concurrently from multiple threads.
-  /// @return false if buffer is full and has no more space to write, else true.
+  /// @return false if queue is full and has no more space to write, else true.
   template <std::invocable<std::span<std::byte>> F>
   [[nodiscard]] auto visitToWrite(F&& func) -> bool;
 
   /// Attempt to read a frame in-place without blocking.
   /// @param func Reading function: `void(std::span<const std::byte>)`
   /// @note Should not be called concurrently from multiple threads without mutual exclusion.
-  /// @return false if buffer has no more items to read, else true
+  /// @return false if queue has no more items to read, else true
   template <std::invocable<std::span<const std::byte>> F>
   [[nodiscard]] auto visitToRead(F&& func) -> bool;
 
@@ -70,12 +70,12 @@ private:
 };
 
 //-------------------------------------------------------------------------------------------------
-inline FIFOBuffer::FIFOBuffer(const Config& options)
+inline MPSCQueue::MPSCQueue(const Config& options)
   : config_(options)
   , sequences_(options.num_frames)
   , frames_(options.num_frames * options.frame_length) {
   if (options.num_frames == 0) {
-    panic("FIFOBuffer requires at least one frame");
+    panic("MPSCQueue requires at least one frame");
   }
   for (auto slot = 0UZ; slot < options.num_frames; ++slot) {
     sequences_.at(slot).store(slot, std::memory_order_relaxed);
@@ -84,7 +84,7 @@ inline FIFOBuffer::FIFOBuffer(const Config& options)
 
 //-------------------------------------------------------------------------------------------------
 template <std::invocable<std::span<std::byte>> F>
-auto FIFOBuffer::visitToWrite(F&& func) -> bool {
+auto MPSCQueue::visitToWrite(F&& func) -> bool {
   auto position = head_.load(std::memory_order_relaxed);
   auto slot = 0UZ;
   while (true) {
@@ -96,7 +96,7 @@ auto FIFOBuffer::visitToWrite(F&& func) -> bool {
         break;
       }
     } else if (seq < position) {
-      // slot still holds the frame from the previous lap: buffer is full
+      // slot still holds the frame from the previous lap: queue is full
       return false;
     } else {
       // another producer claimed the slot first
@@ -111,7 +111,7 @@ auto FIFOBuffer::visitToWrite(F&& func) -> bool {
 
 //-------------------------------------------------------------------------------------------------
 template <std::invocable<std::span<const std::byte>> F>
-auto FIFOBuffer::visitToRead(F&& func) -> bool {
+auto MPSCQueue::visitToRead(F&& func) -> bool {
   // The slot is tracked separately rather than computed from tail_, so that the sequence number
   // load does not wait on tail_. This is several times faster when threads are on different cores.
   const auto position = tail_.load(std::memory_order_relaxed);
@@ -129,7 +129,7 @@ auto FIFOBuffer::visitToRead(F&& func) -> bool {
 }
 
 //-------------------------------------------------------------------------------------------------
-inline auto FIFOBuffer::count() const noexcept -> std::size_t {
+inline auto MPSCQueue::count() const noexcept -> std::size_t {
   // Load tail first, so head is not behind it. Clamp, since head may have moved on since.
   const auto tail = tail_.load(std::memory_order_acquire);
   const auto head = head_.load(std::memory_order_relaxed);

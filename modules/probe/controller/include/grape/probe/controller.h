@@ -12,7 +12,7 @@
 #include <string_view>
 #include <vector>
 
-#include "grape/fifo_buffer.h"
+#include "grape/mpscq.h"
 #include "grape/probe/signal.h"
 #include "grape/probe/type_id.h"  // for NumericType, toTypeId
 #include "grape/utils/attributes.h"
@@ -138,8 +138,8 @@ private:
   PinConfig pins_;
   std::ranges::subrange<std::vector<Signal>::const_iterator> controllables_;
   Receiver receiver_;
-  FIFOBuffer snaps_;
-  FIFOBuffer pending_syncs_;
+  MPSCQueue snaps_;
+  MPSCQueue pending_syncs_;
 };
 
 //-------------------------------------------------------------------------------------------------

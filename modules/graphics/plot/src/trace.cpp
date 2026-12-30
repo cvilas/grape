@@ -10,7 +10,7 @@ namespace grape::plot {
 
 //-------------------------------------------------------------------------------------------------
 Trace::Trace(std::string name, std::size_t max_history)
-  : front_buffer_({ .frame_length = sizeof(Sample), .num_frames = FIFO_CAPACITY })
+  : front_buffer_({ .frame_length = sizeof(Sample), .num_frames = QUEUE_CAPACITY })
   , name_(std::move(name))
   , back_buffer_(max_history) {
 }

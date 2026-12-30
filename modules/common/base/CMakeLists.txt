@@ -10,8 +10,8 @@ declare_module(
 set(HEADERS
     include/grape/error.h
     include/grape/exception.h
-    include/grape/fifo_buffer.h
     include/grape/fixed_string.h
+    include/grape/mpscq.h
     include/grape/shared_memory.h
     include/grape/wall_clock.h
     include/grape/wall_timer.h)
