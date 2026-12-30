@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.0](https://github.com/cvilas/grape/compare/v1.2.0...v1.3.0) (2026-12-30)
+
+
+### Features
+
+* **script:** adds double to parsable configuration types ([#452](https://github.com/cvilas/grape/issues/452)) ([770190f](https://github.com/cvilas/grape/commit/770190fed5c1c761a874a78f950719bba0b99551))
+
 ## [1.2.0](https://github.com/cvilas/grape/compare/v1.1.0...v1.2.0) (2026-12-29)
 
 
