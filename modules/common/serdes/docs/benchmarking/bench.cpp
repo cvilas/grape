@@ -2,8 +2,13 @@
 // Copyright (C) 2024 GRAPE Contributors
 //=================================================================================================
 
-#include <cstdlib>
+#include <array>
+#include <concepts>
+#include <cstdint>
+#include <cstring>
+#include <span>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <benchmark/benchmark.h>
@@ -12,310 +17,366 @@
 #include <fastcdr/FastCdr.h>
 #include <flatbuffers/flexbuffers.h>
 #include <msgpack.hpp>
+#include <zpp_bits.h>
 
+#include "bench.pb.h"
+#include "bench_generated.h"
 #include "grape/serdes/serdes.h"
 #include "grape/serdes/stream.h"
 
+namespace {
+
 //-------------------------------------------------------------------------------------------------
-// Define a simple struct to serialize
+// Data structures
+
+struct Position {
+  double x{};
+  double y{};
+  double z{};
+  auto operator==(const Position&) const -> bool = default;
+  MSGPACK_DEFINE(x, y, z)
+};
+
+struct Quaternion {
+  double x{};
+  double y{};
+  double z{};
+  double w{};
+  auto operator==(const Quaternion&) const -> bool = default;
+  MSGPACK_DEFINE(x, y, z, w)
+};
+
+struct Pose {
+  std::int64_t nanoseconds{};
+  Position position;
+  Quaternion orientation;
+  auto operator==(const Pose&) const -> bool = default;
+  MSGPACK_DEFINE(nanoseconds, position, orientation)
+};
+
 struct Person {
   std::string name;
   std::int32_t id{};
   std::string email;
   std::vector<float> scores;
+  auto operator==(const Person&) const -> bool = default;
+  MSGPACK_DEFINE(name, id, email, scores)
 };
 
-namespace msgpack {
-MSGPACK_API_VERSION_NAMESPACE(MSGPACK_DEFAULT_API_NS) {
-  namespace adaptor {
+struct Cloud {
+  std::vector<float> points;
+  auto operator==(const Cloud&) const -> bool = default;
+  MSGPACK_DEFINE(points)
+};
 
-  template <>
-  struct pack<Person> {
-    template <typename Stream>
-    auto operator()(msgpack::packer<Stream>& o, Person const& v) const -> msgpack::packer<Stream>& {
-      o.pack_array(4);
-      o.pack(v.name);
-      o.pack(v.id);
-      o.pack(v.email);
-      o.pack(v.scores);
-      return o;
+const auto POSE = Pose{ .nanoseconds = 123456789,
+                        .position = { .x = 1.5, .y = 2.5, .z = 3.5 },
+                        .orientation = { .x = 0.1, .y = 0.2, .z = 0.3, .w = 0.9 } };
+const auto PERSON = Person{ .name = "John Doe",
+                            .id = 25,
+                            .email = "john.doe@example.com",
+                            .scores = { 2.1F, 3.2F, 4.5F } };
+const auto CLOUD = Cloud{ .points = std::vector<float>(10'000, 1.1F) };
+
+constexpr auto BUFFER_SIZE = 1UZ << 17U;
+
+// Calls func with the fields of a struct, for libraries that need them listed
+template <typename T>
+void visit(T& value, auto&& func) {
+  auto& [... fields] = value;
+  if constexpr (std::same_as<std::remove_const_t<T>, Pose>) {
+    auto& [t, p, q] = value;
+    func(t, p.x, p.y, p.z, q.x, q.y, q.z, q.w);
+  } else {
+    func(fields...);
+  }
+}
+
+//-------------------------------------------------------------------------------------------------
+// Every library packs into a buffer that it owns, and unpacks into an existing object
+
+struct Grape {
+  grape::serdes::OutStream<BUFFER_SIZE> out;
+
+  auto pack(const auto& value) -> bool {
+    out.reset();
+    return grape::serdes::Serialiser(out).pack(value);
+  }
+  auto unpack(auto& value) -> bool {
+    auto in = grape::serdes::InStream(out.data());
+    return grape::serdes::Deserialiser(in).unpack(value);
+  }
+  [[nodiscard]] auto size() const -> std::size_t {
+    return out.size();
+  }
+};
+
+struct ZppBits {
+  std::array<std::byte, BUFFER_SIZE> buffer{};
+  std::size_t length{};
+
+  auto pack(const auto& value) -> bool {
+    auto out = zpp::bits::out(buffer);
+    const auto result = out(value);
+    length = out.position();
+    return zpp::bits::success(result);
+  }
+  auto unpack(auto& value) -> bool {
+    auto in = zpp::bits::in(std::span<const std::byte>(buffer).first(length));
+    return zpp::bits::success(in(value));
+  }
+  [[nodiscard]] auto size() const -> std::size_t {
+    return length;
+  }
+};
+
+// Cdr is the standard encoding used by DDS and ROS 2. FastCdr leaves out its alignment padding.
+template <typename Codec>
+struct FastCdrLibrary {
+  std::array<char, BUFFER_SIZE> data{};
+  eprosima::fastcdr::FastBuffer buffer{ data.data(), data.size() };
+  std::size_t length{};
+
+  auto codec() -> Codec {
+    if constexpr (std::same_as<Codec, eprosima::fastcdr::Cdr>) {
+      return Codec(buffer, Codec::DEFAULT_ENDIAN, eprosima::fastcdr::CdrVersion::XCDRv1);
+    } else {
+      return Codec(buffer);
     }
+  }
+  auto pack(const auto& value) -> bool {
+    auto cdr = codec();
+    visit(value, [&cdr](const auto&... fields) { ((cdr << fields), ...); });
+    length = cdr.get_serialized_data_length();
+    return true;
+  }
+  auto unpack(auto& value) -> bool {
+    auto cdr = codec();
+    visit(value, [&cdr](auto&... fields) { ((cdr >> fields), ...); });
+    return true;
+  }
+  [[nodiscard]] auto size() const -> std::size_t {
+    return length;
+  }
+};
+
+struct MessagePack {
+  msgpack::sbuffer buffer{ BUFFER_SIZE };
+
+  auto pack(const auto& value) -> bool {
+    buffer.clear();
+    msgpack::pack(buffer, value);
+    return true;
+  }
+  auto unpack(auto& value) -> bool {
+    msgpack::unpack(buffer.data(), buffer.size()).get().convert(value);
+    return true;
+  }
+  [[nodiscard]] auto size() const -> std::size_t {
+    return buffer.size();
+  }
+};
+
+struct FlatBuffers {
+  flatbuffers::FlatBufferBuilder builder{ BUFFER_SIZE };
+
+  auto build(const Pose& value) {
+    const auto& [t, p, q] = value;
+    return flat::CreatePose(builder, t, p.x, p.y, p.z, q.x, q.y, q.z, q.w);
+  }
+  auto build(const Person& value) {
+    const auto name = builder.CreateString(value.name);
+    const auto email = builder.CreateString(value.email);
+    const auto scores = builder.CreateVector(value.scores);
+    return flat::CreatePerson(builder, name, value.id, email, scores);
+  }
+  auto build(const Cloud& value) {
+    return flat::CreateCloud(builder, builder.CreateVector(value.points));
+  }
+  static void copy(const flat::Pose& from, Pose& to) {
+    to = { .nanoseconds = from.nanoseconds(),
+           .position = { .x = from.px(), .y = from.py(), .z = from.pz() },
+           .orientation = { .x = from.qx(), .y = from.qy(), .z = from.qz(), .w = from.qw() } };
+  }
+  static void copy(const flat::Person& from, Person& to) {
+    to.name.assign(from.name()->c_str(), from.name()->size());
+    to.id = from.id();
+    to.email.assign(from.email()->c_str(), from.email()->size());
+    to.scores.assign(from.scores()->begin(), from.scores()->end());
+  }
+  static void copy(const flat::Cloud& from, Cloud& to) {
+    to.points.resize(from.points()->size());
+    std::memcpy(to.points.data(), from.points()->data(), to.points.size() * sizeof(float));
+  }
+  auto pack(const auto& value) -> bool {
+    builder.Clear();
+    builder.Finish(build(value));
+    return true;
+  }
+  template <typename Table>
+  auto unpackTable(auto& value) -> bool {
+    auto verifier = flatbuffers::Verifier(builder.GetBufferPointer(), builder.GetSize());
+    if (not verifier.VerifyBuffer<Table>()) {
+      return false;
+    }
+    copy(*flatbuffers::GetRoot<Table>(builder.GetBufferPointer()), value);
+    return true;
+  }
+  auto unpack(Pose& value) -> bool {
+    return unpackTable<flat::Pose>(value);
+  }
+  auto unpack(Person& value) -> bool {
+    return unpackTable<flat::Person>(value);
+  }
+  auto unpack(Cloud& value) -> bool {
+    return unpackTable<flat::Cloud>(value);
+  }
+  [[nodiscard]] auto size() const -> std::size_t {
+    return builder.GetSize();
+  }
+};
+
+struct FlexBuffers {
+  flexbuffers::Builder builder{ BUFFER_SIZE };
+
+  static void read(flexbuffers::Reference from, auto& to) {
+    to = from.As<std::remove_cvref_t<decltype(to)>>();
+  }
+  static void read(flexbuffers::Reference from, std::string& to) {
+    to.assign(from.AsString().c_str(), from.AsString().size());
+  }
+  static void read(flexbuffers::Reference from, std::vector<float>& to) {
+    const auto elements = from.AsTypedVector();
+    to.resize(elements.size());
+    for (auto i = 0UZ; i < to.size(); ++i) {
+      to[i] = elements[i].AsFloat();
+    }
+  }
+  auto pack(const auto& value) -> bool {
+    builder.Clear();
+    builder.Vector(
+        [&] { visit(value, [this](const auto&... fields) { (builder.Add(fields), ...); }); });
+    builder.Finish();
+    return true;
+  }
+  auto unpack(auto& value) -> bool {
+    const auto root = flexbuffers::GetRoot(builder.GetBuffer()).AsVector();
+    visit(value, [&root, i = 0UZ](auto&... fields) mutable { (read(root[i++], fields), ...); });
+    return true;
+  }
+  [[nodiscard]] auto size() const -> std::size_t {
+    return builder.GetSize();
+  }
+};
+
+// The generated classes are the data structures, so nothing is copied to or from native structs
+struct Protobuf {
+  std::array<char, BUFFER_SIZE> buffer{};
+  std::size_t length{};
+
+  auto pack(const auto& message) -> bool {
+    length = message.ByteSizeLong();
+    return message.SerializeToArray(buffer.data(), static_cast<int>(buffer.size()));
+  }
+  auto unpack(auto& message) -> bool {
+    return message.ParseFromArray(buffer.data(), static_cast<int>(length));
+  }
+  [[nodiscard]] auto size() const -> std::size_t {
+    return length;
+  }
+};
+
+auto toProto(const Pose& value) -> proto::Pose {
+  auto message = proto::Pose{};
+  message.set_nanoseconds(value.nanoseconds);
+  message.set_px(value.position.x);
+  message.set_py(value.position.y);
+  message.set_pz(value.position.z);
+  message.set_qx(value.orientation.x);
+  message.set_qy(value.orientation.y);
+  message.set_qz(value.orientation.z);
+  message.set_qw(value.orientation.w);
+  return message;
+}
+
+auto toProto(const Person& value) -> proto::Person {
+  auto message = proto::Person{};
+  message.set_name(value.name);
+  message.set_id(value.id);
+  message.set_email(value.email);
+  message.mutable_scores()->Add(value.scores.begin(), value.scores.end());
+  return message;
+}
+
+auto toProto(const Cloud& value) -> proto::Cloud {
+  auto message = proto::Cloud{};
+  message.mutable_points()->Add(value.points.begin(), value.points.end());
+  return message;
+}
+
+//-------------------------------------------------------------------------------------------------
+template <typename Library, typename T>
+void bmPack(benchmark::State& state, T value) {
+  auto library = Library{};
+  auto* const library_ptr = &library;
+  auto* const value_ptr = &value;
+  benchmark::DoNotOptimize(library_ptr);
+  benchmark::DoNotOptimize(value_ptr);
+  auto ok = true;
+  for (auto _ : state) {
+    ok &= library.pack(value);
+    benchmark::ClobberMemory();
+  }
+  state.counters["bytes"] = static_cast<double>(library.size());
+  if (not ok) {
+    state.SkipWithError("Failed to pack");
+  }
+}
+
+template <typename Library, typename T>
+void bmUnpack(benchmark::State& state, const T& value) {
+  auto library = Library{};
+  auto result = T{};
+  auto* const library_ptr = &library;
+  auto* const result_ptr = &result;
+  benchmark::DoNotOptimize(library_ptr);
+  benchmark::DoNotOptimize(result_ptr);
+  auto ok = library.pack(value);
+  for (auto _ : state) {
+    ok &= library.unpack(result);
+    benchmark::ClobberMemory();
+  }
+  if constexpr (std::equality_comparable<T>) {
+    ok &= (result == value);
+  }
+  if (not ok) {
+    state.SkipWithError("Failed to unpack");
+  }
+}
+
+template <typename Library>
+void add(const std::string& library, const auto& pose, const auto& person, const auto& cloud) {
+  const auto add_type = [&library]<typename T>(const std::string& type, const T& value) {
+    benchmark::RegisterBenchmark(type + "/pack/" + library, bmPack<Library, T>, value);
+    benchmark::RegisterBenchmark(type + "/unpack/" + library, bmUnpack<Library, T>, value);
   };
-
-  template <>
-  struct convert<Person> {
-    auto operator()(msgpack::object const& o, Person& v) const -> msgpack::object const& {
-      if (o.type != msgpack::type::ARRAY) {
-        throw msgpack::type_error();
-      }
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
-      const auto& arr = o.via.array;
-      if (arr.size != 4) {
-        throw msgpack::type_error();
-      }
-      // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-      arr.ptr[0].convert(v.name);
-      arr.ptr[1].convert(v.id);
-      arr.ptr[2].convert(v.email);
-      arr.ptr[3].convert(v.scores);
-      // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-
-      return o;
-    }
-  };
-
-  }  // namespace adaptor
-}  // MSGPACK_API_VERSION_NAMESPACE(MSGPACK_DEFAULT_API_NS)
-}  // namespace msgpack
-
-namespace {
-
-//-------------------------------------------------------------------------------------------------
-auto generatePerson() -> Person {
-  // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
-  return {
-    .name = "John Doe", .id = 25, .email = "john.doe@example.com", .scores = { 2.1f, 3.2f, 4.5f }
-  };
-  // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
+  add_type("pose", pose);
+  add_type("person", person);
+  add_type("cloud", cloud);
 }
-
-constexpr auto BUFFER_INIT_SIZE = 1024u;
-
-//-------------------------------------------------------------------------------------------------
-void bmMsgpackSerialize(benchmark::State& state) {
-  const auto p = generatePerson();
-  for (auto s : state) {
-    (void)s;
-    auto buf = grape::serdes::OutStream<BUFFER_INIT_SIZE>();
-    msgpack::pack(buf, p);
-    benchmark::DoNotOptimize(buf.data());
-    benchmark::ClobberMemory();
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
-void bmMsgpackDeserialize(benchmark::State& state) {
-  const auto p = generatePerson();
-  auto buf = grape::serdes::OutStream<BUFFER_INIT_SIZE>();
-  msgpack::pack(buf, p);
-
-  for (auto s : state) {
-    (void)s;
-    Person pd;
-    const auto oh = msgpack::unpack(buf.data(), buf.size());
-    oh.get().convert(pd);
-
-    benchmark::DoNotOptimize(pd);
-    benchmark::ClobberMemory();
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
-void bmGrapeSerialize(benchmark::State& state) {
-  const auto p = generatePerson();
-  auto buf = grape::serdes::OutStream<BUFFER_INIT_SIZE>();
-
-  for (auto s : state) {
-    (void)s;
-    auto serializer = grape::serdes::Serialiser(buf);
-    if (not serializer.pack(p)) {
-      throw std::runtime_error("Serialisation error");
-    }
-
-    benchmark::DoNotOptimize(buf.data());
-    benchmark::ClobberMemory();
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
-void bmGrapeDeserialize(benchmark::State& state) {
-  // Create a serialized buffer to use in deserialization
-  const auto p = generatePerson();
-
-  auto obuf = grape::serdes::OutStream<BUFFER_INIT_SIZE>();
-  auto serializer = grape::serdes::Serialiser(obuf);
-  if (not serializer.pack(p)) {
-    throw std::runtime_error("Serialisation error");
-  }
-
-  for (auto s : state) {
-    (void)s;
-    auto ibuf = grape::serdes::InStream({ obuf.data(), obuf.size() });
-    auto deserializer = grape::serdes::Deserialiser(ibuf);
-    Person deserialized_person;
-    if (not deserializer.unpack(deserialized_person)) {
-      throw std::runtime_error("Deserialisation error");
-    }
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
-void serialize(eprosima::fastcdr::Cdr& cdr, const Person& p) {
-  cdr << p.name;
-  cdr << p.id;
-  cdr << p.email;
-  cdr << p.scores;
-}
-
-//-------------------------------------------------------------------------------------------------
-void deserialize(eprosima::fastcdr::Cdr& cdr, Person& p) {
-  cdr >> p.name;
-  cdr >> p.id;
-  cdr >> p.email;
-  cdr >> p.scores;
-}
-
-//-------------------------------------------------------------------------------------------------
-void bmCDRSerialize(benchmark::State& state) {
-  const auto p = generatePerson();
-  auto buffer = eprosima::fastcdr::FastBuffer();
-  buffer.reserve(BUFFER_INIT_SIZE);
-  for (auto s : state) {
-    (void)s;
-    // Serialize the data
-    auto serializer = eprosima::fastcdr::Cdr(buffer);
-    serialize(serializer, p);
-
-    auto* v = serializer.get_buffer_pointer();
-    benchmark::DoNotOptimize(v);
-    benchmark::ClobberMemory();
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
-void bmCDRDeserialize(benchmark::State& state) {
-  // Create a serialized buffer to use in deserialization
-  const auto p = generatePerson();
-
-  auto buffer = eprosima::fastcdr::FastBuffer();
-  auto serializer = eprosima::fastcdr::Cdr(buffer);
-  serialize(serializer, p);
-
-  for (auto s : state) {
-    (void)s;
-    // Reset position to the beginning for deserialization
-    auto deserializer = eprosima::fastcdr::Cdr(buffer);
-    Person deserialized_person;
-    deserialize(deserializer, deserialized_person);
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
-void serialize(eprosima::fastcdr::FastCdr& cdr, const Person& p) {
-  cdr << p.name;
-  cdr << p.id;
-  cdr << p.email;
-  cdr << p.scores;
-}
-
-//-------------------------------------------------------------------------------------------------
-void deserialize(eprosima::fastcdr::FastCdr& cdr, Person& p) {
-  cdr >> p.name;
-  cdr >> p.id;
-  cdr >> p.email;
-  cdr >> p.scores;
-}
-
-//-------------------------------------------------------------------------------------------------
-void bmFastCDRSerialize(benchmark::State& state) {
-  const auto p = generatePerson();
-  auto buffer = eprosima::fastcdr::FastBuffer();
-  buffer.reserve(BUFFER_INIT_SIZE);
-  for (auto s : state) {
-    (void)s;
-    // Serialize the data
-    auto serializer = eprosima::fastcdr::FastCdr(buffer);
-    serialize(serializer, p);
-
-    auto* v = serializer.get_current_position();
-    benchmark::DoNotOptimize(v);
-    benchmark::ClobberMemory();
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
-void bmFastCDRDeserialize(benchmark::State& state) {
-  // Create a serialized buffer to use in deserialization
-  const auto p = generatePerson();
-
-  auto buffer = eprosima::fastcdr::FastBuffer();
-  auto serializer = eprosima::fastcdr::FastCdr(buffer);
-  serialize(serializer, p);
-
-  for (auto s : state) {
-    (void)s;
-    auto deserializer = eprosima::fastcdr::FastCdr(buffer);
-    Person deserialized_person;
-    deserialize(deserializer, deserialized_person);
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
-void serialize(flexbuffers::Builder& fbb, const Person& p) {
-  fbb.Vector([&]() {
-    fbb.String(p.name);
-    fbb.Int(p.id);
-    fbb.String(p.email);
-    fbb.Vector(p.scores);
-  });
-  fbb.Finish();
-}
-
-//-------------------------------------------------------------------------------------------------
-void deserialize(flexbuffers::Builder& fbb, Person& pd) {
-  const auto root = flexbuffers::GetRoot(fbb.GetBuffer()).AsVector();
-  pd.name = root[0].AsString().str();
-  pd.id = root[1].AsInt32();
-  pd.email = root[2].AsString().str();
-  const auto scores = root[3].AsTypedVector();
-  pd.scores.resize(scores.size());
-  for (size_t i = 0; i < scores.size(); ++i) {
-    pd.scores[i] = scores[i].AsFloat();
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
-void bmFlexBufferSerialize(benchmark::State& state) {
-  const auto p = generatePerson();
-  for (auto s : state) {
-    (void)s;
-    auto fbb = flexbuffers::Builder{ BUFFER_INIT_SIZE };
-    serialize(fbb, p);
-    fbb.Finish();
-
-    auto v = fbb.GetBuffer();
-    benchmark::DoNotOptimize(v);
-    benchmark::ClobberMemory();
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
-void bmFlexBufferDeserialize(benchmark::State& state) {
-  const auto p = generatePerson();
-  auto fbb = flexbuffers::Builder{};
-  serialize(fbb, p);
-  fbb.Finish();
-
-  for (auto s : state) {
-    (void)s;
-    Person pd;
-    deserialize(fbb, pd);
-    benchmark::DoNotOptimize(pd);
-    benchmark::ClobberMemory();
-  }
-}
-
-BENCHMARK(bmGrapeSerialize);
-BENCHMARK(bmGrapeDeserialize);
-BENCHMARK(bmFastCDRSerialize);
-BENCHMARK(bmFastCDRDeserialize);
-BENCHMARK(bmCDRSerialize);
-BENCHMARK(bmCDRDeserialize);
-BENCHMARK(bmMsgpackSerialize);
-BENCHMARK(bmMsgpackDeserialize);
-BENCHMARK(bmFlexBufferSerialize);
-BENCHMARK(bmFlexBufferDeserialize);
 
 }  // namespace
 
-BENCHMARK_MAIN();
+//=================================================================================================
+auto main(int argc, char* argv[]) -> int {
+  add<Grape>("grape", POSE, PERSON, CLOUD);
+  add<ZppBits>("zpp_bits", POSE, PERSON, CLOUD);
+  add<FastCdrLibrary<eprosima::fastcdr::FastCdr>>("FastCDR", POSE, PERSON, CLOUD);
+  add<FastCdrLibrary<eprosima::fastcdr::Cdr>>("CDR", POSE, PERSON, CLOUD);
+  add<MessagePack>("MessagePack", POSE, PERSON, CLOUD);
+  add<FlatBuffers>("FlatBuffers", POSE, PERSON, CLOUD);
+  add<FlexBuffers>("FlexBuffers", POSE, PERSON, CLOUD);
+  add<Protobuf>("Protobuf", toProto(POSE), toProto(PERSON), toProto(CLOUD));
+  benchmark::Initialize(&argc, argv);
+  benchmark::RunSpecifiedBenchmarks();
+}

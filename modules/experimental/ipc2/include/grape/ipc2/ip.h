@@ -9,7 +9,7 @@
 #include <optional>
 #include <string>
 
-namespace grape::utils {
+namespace grape::ipc2 {
 
 /// Holds an IP Address and associated methods
 struct [[nodiscard]] IPAddress {
@@ -30,4 +30,4 @@ struct [[nodiscard]] IPAddress {
 /// @return string representation of an IP address
 [[nodiscard]] auto toString(const IPAddress& addr) -> std::string;
 
-}  // namespace grape::utils
+}  // namespace grape::ipc2

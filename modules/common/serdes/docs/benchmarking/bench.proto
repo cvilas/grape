@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package proto;
+
+message Pose {
+  sfixed64 nanoseconds = 1;
+  double px = 2;
+  double py = 3;
+  double pz = 4;
+  double qx = 5;
+  double qy = 6;
+  double qz = 7;
+  double qw = 8;
+}
+
+message Person {
+  string name = 1;
+  int32 id = 2;
+  string email = 3;
+  repeated float scores = 4;
+}
+
+message Cloud {
+  repeated float points = 1;
+}

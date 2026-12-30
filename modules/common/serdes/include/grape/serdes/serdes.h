@@ -4,11 +4,14 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
-#include <new>
+#include <concepts>
+#include <cstddef>
+#include <functional>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -31,21 +34,38 @@ concept SerializableAggregate = std::is_aggregate_v<std::remove_cvref_t<T>> && r
   }(std::forward<T>(value));
 };
 
-/// Processes members of an aggregate type T field-by-field using fn
-template <SerializableAggregate T>
-[[nodiscard]] constexpr auto processMembers(T&& value, auto&& fn) -> bool {
-  auto process = std::forward<decltype(fn)>(fn);
-  return [&process]<typename U>(U& obj) constexpr -> bool {
-    auto&& [... fields] = obj;
-    // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage)
-    return (... && process(fields));
-  }(std::forward<T>(value));
-}
+/// True if packing T field by field yields the bytes it has in memory, so it can be copied as a
+/// block. False for bool, as only 0 and 1 are valid when unpacking.
+template <typename T>
+constexpr bool IS_BLOCK = Scalar<T> && not std::same_as<T, bool>;
+
+template <typename Rep, typename Period>
+constexpr bool IS_BLOCK<std::chrono::duration<Rep, Period>> = IS_BLOCK<Rep>;
+
+template <typename Clock, typename Duration>
+constexpr bool IS_BLOCK<std::chrono::time_point<Clock, Duration>> = IS_BLOCK<Duration>;
+
+template <typename T, std::size_t N>
+constexpr bool IS_BLOCK<std::array<T, N>> = (N > 0) && IS_BLOCK<T>;
+
+template <typename T>
+  requires(SerializableAggregate<const T&> && std::is_trivially_copyable_v<T>)
+constexpr bool IS_BLOCK<T> = decltype([](const T& value) {
+  const auto& [... fields] = value;
+  static constexpr auto HAS_PADDING = (sizeof(fields) + ... + 0UZ) != sizeof(T);
+  return std::bool_constant<not HAS_PADDING &&
+                            (... && IS_BLOCK<std::remove_const_t<decltype(fields)>>)>{};
+}(std::declval<const T&>()))::value;
 
 }  // namespace detail
 
 //=================================================================================================
 /// @brief Simple serialiser that just packs bytes into a stream buffer
+///
+/// Supports scalars, enums, std::string, std::chrono durations and time points, and std::array,
+/// std::vector, std::variant and aggregates of supported types.
+///
+/// If packing fails, the stream may contain part of the value.
 /// @tparam Stream Writable stream buffer
 template <WritableStream Stream>
 class Serialiser {
@@ -55,20 +75,19 @@ public:
   explicit constexpr Serialiser(Stream& stream GRAPE_LIFETIMEBOUND) : stream_(stream) {
   }
 
-  [[nodiscard]] constexpr auto pack(const std::string& value) -> bool {
-    return packWithSize(std::span<const char>(value.c_str(), value.size()));
+  template <Scalar T>
+  [[nodiscard]] constexpr auto pack(const T& value) -> bool {
+    if consteval {  // std::as_bytes is not constexpr
+      return stream_.write(std::bit_cast<std::array<std::byte, sizeof(T)>>(value));
+    } else {
+      return stream_.write(std::as_bytes(std::span<const T, 1>(&value, 1)));
+    }
   }
 
-  template <PrimitiveValueType T>
+  // A template, so that types that convert to std::string are not packed as one
+  template <std::same_as<std::string> T>
   [[nodiscard]] constexpr auto pack(const T& value) -> bool {
-    return pack(std::span<const T>(&value, 1U));
-  }
-
-  template <typename T>
-    requires std::is_enum_v<T>
-  [[nodiscard]] constexpr auto pack(const T& value) -> bool {
-    using Underlying = std::underlying_type_t<T>;
-    return this->pack(static_cast<Underlying>(value));
+    return this->pack(value.size()) && packElements(std::span{ value });
   }
 
   template <typename Rep, typename Period>
@@ -81,46 +100,44 @@ public:
     return this->pack(value.time_since_epoch());
   }
 
-  template <PrimitiveValueType T>
-  [[nodiscard]] constexpr auto pack(const std::vector<T>& data) -> bool {
-    return packWithSize(std::span<const T>(data.data(), data.size()));
+  template <typename T>
+  [[nodiscard]] constexpr auto pack(const std::vector<T>& value) -> bool {
+    return this->pack(value.size()) && packElements(std::span{ value });
   }
 
-  template <PrimitiveValueType T, std::size_t N>
-  [[nodiscard]] constexpr auto pack(const std::array<T, N>& data) -> bool {
-    return pack(std::span<const T>(data.data(), data.size()));
+  template <typename T, std::size_t N>
+  [[nodiscard]] constexpr auto pack(const std::array<T, N>& value) -> bool {
+    return packElements(std::span{ value });
   }
 
   template <typename... Types>
   [[nodiscard]] constexpr auto pack(const std::variant<Types...>& value) -> bool {
-    if (not this->pack(value.index())) {
-      return false;
-    }
-    return std::visit([this](const auto& val) { return this->pack(val); }, value);
+    return this->pack(value.index()) &&
+           std::visit([this](const auto& val) { return this->pack(val); }, value);
   }
 
   template <typename T>
     requires detail::SerializableAggregate<const T&>
   [[nodiscard]] constexpr auto pack(const T& value) -> bool {
-    return detail::processMembers(value, [this](const auto& field) { return this->pack(field); });
+    if constexpr (detail::IS_BLOCK<T>) {
+      if !consteval {
+        return stream_.write(std::as_bytes(std::span<const T, 1>(&value, 1)));
+      }
+    }
+    const auto& [... fields] = value;
+    // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage)
+    return (... && this->pack(fields));
   }
 
 private:
-  template <PrimitiveValueType T>
-  [[nodiscard]] constexpr auto packWithSize(std::span<const T> data) -> bool {
-    if (not pack(data.size())) {
-      return false;
+  template <typename T, std::size_t N>
+  [[nodiscard]] constexpr auto packElements(std::span<const T, N> data) -> bool {
+    if constexpr (detail::IS_BLOCK<T> || std::same_as<T, bool>) {
+      if !consteval {
+        return stream_.write(std::as_bytes(data));
+      }
     }
-    if (not pack(data)) {
-      stream_.rewind(sizeof(std::size_t));  // undo encoding data size
-      return false;
-    }
-    return true;
-  }
-
-  template <PrimitiveValueType T>
-  [[nodiscard]] constexpr auto pack(std::span<const T> data) -> bool {
-    return stream_.write(std::as_bytes(data));
+    return std::ranges::all_of(data, [this](const T& element) { return this->pack(element); });
   }
 
   Stream& stream_;  // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
@@ -131,6 +148,8 @@ Serialiser(Stream&) -> Serialiser<Stream>;
 
 //=================================================================================================
 /// Deserialises data encoded with Serialiser class
+///
+/// If unpacking fails, part of the value may have been read from the stream and assigned.
 template <ReadableStream Stream>
 class Deserialiser {
 public:
@@ -139,44 +158,24 @@ public:
   explicit constexpr Deserialiser(Stream& stream GRAPE_LIFETIMEBOUND) : stream_(stream) {
   }
 
-  [[nodiscard]] constexpr auto unpack(std::string& str) -> bool {
-    std::size_t sz{};
-    if (not unpack(sz)) {
+  template <Scalar T>
+  [[nodiscard]] constexpr auto unpack(T& value) -> bool {
+    if constexpr (detail::IS_BLOCK<T>) {
+      if !consteval {  // std::as_writable_bytes is not constexpr
+        return stream_.read(std::as_writable_bytes(std::span<T, 1>(&value, 1)));
+      }
+    }
+    auto raw = std::array<std::byte, sizeof(T)>{};
+    if (not stream_.read(raw) || (std::same_as<T, bool> && not isBool(raw))) {
       return false;
     }
-    auto decoded = std::string{};
-    try {
-      decoded.resize(sz);
-    } catch (const std::bad_alloc&) {
-      stream_.rewind(sizeof(std::size_t));
-      return false;
-    } catch (const std::length_error&) {
-      stream_.rewind(sizeof(std::size_t));
-      return false;
-    }
-    if (not unpack(std::span<char>(decoded.data(), sz))) {
-      stream_.rewind(sizeof(std::size_t));  // undo decoding size
-      return false;
-    }
-    str = std::move(decoded);
+    value = std::bit_cast<T>(raw);
     return true;
   }
 
-  template <PrimitiveValueType T>
+  template <std::same_as<std::string> T>
   [[nodiscard]] constexpr auto unpack(T& value) -> bool {
-    return unpack(std::span<T>(&value, 1U));
-  }
-
-  template <typename T>
-    requires std::is_enum_v<T>
-  [[nodiscard]] constexpr auto unpack(T& value) -> bool {
-    using Underlying = std::underlying_type_t<T>;
-    auto raw = Underlying{};
-    if (not this->unpack(raw)) {
-      return false;
-    }
-    value = static_cast<T>(raw);
-    return true;
+    return unpackSize(value) && unpackElements(std::span{ value });
   }
 
   template <typename Rep, typename Period>
@@ -199,86 +198,90 @@ public:
     return true;
   }
 
-  template <PrimitiveValueType T>
-  [[nodiscard]] constexpr auto unpack(std::vector<T>& data) -> bool {
-    std::size_t sz{};
-    if (not unpack(sz)) {
-      return false;
-    }
-    auto decoded = std::vector<T>{};
-    try {
-      decoded.resize(sz);
-    } catch (const std::bad_alloc&) {
-      stream_.rewind(sizeof(std::size_t));
-      return false;
-    } catch (const std::length_error&) {
-      stream_.rewind(sizeof(std::size_t));
-      return false;
-    }
-    if (not unpack(std::span<T>(decoded.data(), sz))) {
-      stream_.rewind(sizeof(std::size_t));  // undo decoding size
-      return false;
-    }
-    data = std::move(decoded);
-    return true;
+  template <typename T>
+  [[nodiscard]] constexpr auto unpack(std::vector<T>& value) -> bool {
+    return unpackSize(value) && unpackElements(std::span{ value });
   }
 
-  template <PrimitiveValueType T, std::size_t N>
-  [[nodiscard]] constexpr auto unpack(std::array<T, N>& data) -> bool {
-    return unpack(std::span<T>(data.data(), data.size()));
+  template <typename T, std::size_t N>
+  [[nodiscard]] constexpr auto unpack(std::array<T, N>& value) -> bool {
+    return unpackElements(std::span{ value });
   }
 
   template <typename... Types>
   [[nodiscard]] constexpr auto unpack(std::variant<Types...>& value) -> bool {
-    std::size_t idx{};
-    if (not this->unpack(idx)) {
+    auto index = std::size_t{};
+    if (not this->unpack(index)) {
       return false;
     }
-
-    if (idx >= sizeof...(Types)) {
-      stream_.rewind(sizeof(std::size_t));
-      return false;
-    }
-
-    using VariantType = std::variant<Types...>;
-    using UnpackFn = bool (*)(Deserialiser*, VariantType*);
-
-    // create function pointer array for O(1) dispatch
-    static constexpr auto DISPATCH_TABLE =
-        []<std::size_t... Is>(std::index_sequence<Is...>) constexpr {
-          return std::array<UnpackFn, sizeof...(Types)>{ []<std::size_t I> constexpr -> UnpackFn {
-            return [](Deserialiser* self, VariantType* var) -> bool {
-              using T = std::variant_alternative_t<I, VariantType>;
-              T val{};
-              if (self->unpack(val)) {
-                *var = std::move(val);
-                return true;
-              }
-              return false;
-            };
-          }.template operator()<Is>()... };
-        }(std::make_index_sequence<sizeof...(Types)>{});
-
-    // unpack the type at index idx in the variant
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index)
-    if (not DISPATCH_TABLE.at(idx)(this, &value)) {
-      stream_.rewind(sizeof(std::size_t));
-      return false;
-    }
-
-    return true;
+    using Variant = std::variant<Types...>;
+    using UnpackFn = bool (*)(Deserialiser&, Variant&);
+    static constexpr auto UNPACK_ALTERNATIVE =
+        std::array<UnpackFn, sizeof...(Types)>{ [](Deserialiser& self, Variant& to) -> bool {
+          auto alternative = Types{};
+          if (not self.unpack(alternative)) {
+            return false;
+          }
+          to = std::move(alternative);
+          return true;
+        }... };
+    return index < UNPACK_ALTERNATIVE.size() && UNPACK_ALTERNATIVE.at(index)(*this, value);
   }
 
   template <typename T>
     requires detail::SerializableAggregate<T&>
   [[nodiscard]] constexpr auto unpack(T& value) -> bool {
-    return detail::processMembers(value, [this](auto& field) { return this->unpack(field); });
+    if constexpr (detail::IS_BLOCK<T>) {
+      if !consteval {
+        return stream_.read(std::as_writable_bytes(std::span<T, 1>(&value, 1)));
+      }
+    }
+    auto& [... fields] = value;
+    // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage)
+    return (... && this->unpack(fields));
   }
 
 private:
-  template <PrimitiveValueType T>
-  [[nodiscard]] constexpr auto unpack(std::span<T> data) -> bool {
-    return stream_.read(std::as_writable_bytes(data));
+  /// Resizes the container to the size in the stream. Fails if the stream has too little data left
+  /// for that many elements, so that corrupt sizes don't allocate.
+  template <typename Container>
+  [[nodiscard]] constexpr auto unpackSize(Container& value) -> bool {
+    using T = Container::value_type;
+    static constexpr auto MIN_ELEMENT_SIZE = Scalar<T> ? sizeof(T) : 1UZ;
+    auto size = std::size_t{};
+    if (not this->unpack(size) || size > stream_.remaining() / MIN_ELEMENT_SIZE) {
+      return false;
+    }
+    value.resize(size);
+    return true;
+  }
+
+  template <typename T, std::size_t N>
+  [[nodiscard]] constexpr auto unpackElements(std::span<T, N> data) -> bool {
+    if constexpr (detail::IS_BLOCK<T>) {
+      if !consteval {
+        return stream_.read(std::as_writable_bytes(data));
+      }
+    }
+    if constexpr (std::same_as<T, bool>) {
+      if !consteval {
+        const auto bytes = std::as_writable_bytes(data);
+        if (not stream_.read(bytes)) {
+          return false;
+        }
+        if (not isBool(bytes)) {
+          std::ranges::fill(bytes, std::byte{ 0 });
+          return false;
+        }
+        return true;
+      }
+    }
+    return std::ranges::all_of(data, [this](T& element) { return this->unpack(element); });
+  }
+
+  /// @return true if every byte is a valid bool: 0 or 1
+  [[nodiscard]] static constexpr auto isBool(std::span<const std::byte> bytes) -> bool {
+    return std::ranges::fold_left(bytes, std::byte{ 0 }, std::bit_or{}) <= std::byte{ 1 };
   }
 
   Stream& stream_;  // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)

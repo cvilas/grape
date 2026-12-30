@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <type_traits>
 
 namespace grape::serdes {
 
@@ -17,19 +18,22 @@ namespace grape::serdes {
 template <typename Stream>
 concept WritableStream = requires(Stream strm, std::span<const std::byte> data) {
   { strm.write(data) } -> std::same_as<bool>;
-  /* Writes 'data' into stream 's'. Return false on failure  */
+  /* Writes all of 'data' into the stream. Returns false on failure */
 };
 
 template <typename Stream>
 concept ReadableStream = requires(Stream strm, std::span<std::byte> data) {
   { strm.read(data) } -> std::same_as<bool>;
-  /* Reads 'data' from stream 's'. Return false on failure  */
+  /* Fills 'data' from the stream. Returns false on failure */
+  { strm.remaining() } -> std::same_as<std::size_t>;
+  /* Returns the number of bytes left to read */
 };
 
 //-------------------------------------------------------------------------------------------------
-// Concept for primitive value types (integer, float, char, bool)
+// Concept for types encoded as their object representation: integer, float, char, bool and enum.
+// The representation of long double depends on the platform.
 template <typename T>
-concept PrimitiveValueType = std::integral<T> || std::floating_point<T>;
+concept Scalar = (std::is_arithmetic_v<T> && not std::same_as<T, long double>) || std::is_enum_v<T>;
 
 // Some preconditions for interoperability
 static_assert(sizeof(float) == 4);

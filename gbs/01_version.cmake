@@ -28,6 +28,19 @@ if(NOT _result EQUAL 0)
   message(WARNING "Repo commit hash check failed. Will use \"${REPO_HASH}\"")
 endif()
 
+# Configure again when the branch or commit changes, to keep the above current
+execute_process(
+  COMMAND git rev-parse --path-format=absolute --git-path logs/HEAD
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  OUTPUT_VARIABLE _git_head_log
+  OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(EXISTS "${_git_head_log}")
+  set_property(
+    DIRECTORY ${CMAKE_SOURCE_DIR}
+    APPEND
+    PROPERTY CMAKE_CONFIGURE_DEPENDS "${_git_head_log}")
+endif()
+
 # Extract version information
 execute_process(
   COMMAND git describe --tags --abbrev=0

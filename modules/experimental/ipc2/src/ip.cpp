@@ -2,18 +2,19 @@
 // Copyright (C) 2024 GRAPE Contributors
 //=================================================================================================
 
-#include "grape/utils/ip.h"
+#include "grape/ipc2/ip.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 
-namespace grape::utils {
+namespace grape::ipc2 {
 
 //-------------------------------------------------------------------------------------------------
 auto IPAddress::fromString(const std::string& ip_str) -> std::optional<IPAddress> {
   IPAddress addr;
-  const auto af_id = (ip_str.contains('.') ? AF_INET : AF_INET6);
+  // IPv6 addresses may contain dots too. Eg: "::ffff:192.168.0.2"
+  const auto af_id = (ip_str.contains(':') ? AF_INET6 : AF_INET);
   addr.version = ((af_id == AF_INET) ? IPAddress::Version::IPv4 : IPAddress::Version::IPv6);
   const auto ret = inet_pton(af_id, ip_str.c_str(), addr.bytes.data());
   if (ret == 1) {
@@ -32,4 +33,4 @@ auto toString(const IPAddress& addr) -> std::string {
   return {};
 }
 
-}  // namespace grape::utils
+}  // namespace grape::ipc2

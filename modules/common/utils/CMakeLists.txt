@@ -6,9 +6,9 @@ declare_module(NAME utils NO_MODULE_DEPENDENCIES)
 
 # library sources
 set(HEADERS include/grape/utils/detail/enums_detail.h include/grape/utils/enums.h
-            include/grape/utils/file_system.h include/grape/utils/ip.h)
+            include/grape/utils/file_system.h)
 
-set(SOURCES src/ip.cpp src/file_system.cpp)
+set(SOURCES src/file_system.cpp)
 
 # library target
 define_module_library(
@@ -17,7 +17,7 @@ define_module_library(
   PRIVATE_LINK_LIBS ""
   SOURCES ${SOURCES}
   PUBLIC_HEADERS ${HEADERS}
-  PRIVATE_INCLUDE_PATHS $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
+  PRIVATE_INCLUDE_PATHS ""
   SYSTEM_PRIVATE_INCLUDE_PATHS "")
 
 # Subprojects

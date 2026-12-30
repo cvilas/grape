@@ -2,20 +2,11 @@
 // Copyright (C) 2024 GRAPE Contributors
 //=================================================================================================
 
-/// This header provides a basic implementation of static reflection for enums.
-/// Implementation builds upon the idea presented here: https://godbolt.org/z/jx6vzPjnW as a
-/// comment in the following discussion thread on Reddit:
-/// https://www.reddit.com/r/cpp_questions/comments/1fdwn7x/meta_programming_magic_for_enum_names/
-///
-/// For advanced reflection support for enums
-/// - Use conjure_enum (https://github.com/fix8mt/conjure_enum)
-/// - Wait for C++26 when reflections become part of the standard!
-
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <string_view>
-#include <utility>
 
 namespace grape::enums::detail {
 
@@ -33,15 +24,15 @@ consteval auto extractEnumeratorName() -> std::string_view {
 #else
 #error "Unsupported compiler. Use GCC or Clang"
 #endif
-  const auto temp_args_list = func_name.substr(func_name.find(start_token) + start_token.size());
-  if (temp_args_list.starts_with('(')) {
+  // An enumerator is printed as 'scope::Enum::Name', and any other value as '(scope::Enum)number'.
+  // Anonymous namespaces in the scope may be printed in parentheses too.
+  const auto start = func_name.find(start_token) + start_token.size();
+  const auto value = func_name.substr(start, func_name.find(end_token, start) - start);
+  const auto separator = value.rfind("::");
+  if (separator == std::string_view::npos or value.find(')', separator) != std::string_view::npos) {
     return "";
   }
-
-  const auto enum_name_end = temp_args_list.find(end_token);
-  const auto enum_name_start = temp_args_list.rfind("::", enum_name_end) + 2;
-  const auto enum_name_length = enum_name_end - enum_name_start;
-  return temp_args_list.substr(enum_name_start, enum_name_length);
+  return value.substr(separator + 2);
 }
 
 /// Wrapper that extracts enum names and puts them in static storage as uniquely named variables
@@ -64,14 +55,5 @@ template <auto E>
 consteval auto extractAndAllocateEnumeratorName() -> std::string_view {
   return { NameStorage<E>::VALUE.data(), NameStorage<E>::VALUE.size() };
 }
-
-template <int N, int... Seq>
-constexpr auto add(std::integer_sequence<int, Seq...> /*unused*/)
-    -> std::integer_sequence<int, N + Seq...> {
-  return {};
-}
-
-template <int Min, int Max>
-using make_integer_range = decltype(add<Min>(std::make_integer_sequence<int, Max - Min>()));
 
 }  // namespace grape::enums::detail

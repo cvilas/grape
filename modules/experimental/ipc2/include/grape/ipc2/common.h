@@ -12,8 +12,8 @@
 #include <optional>
 #include <string>
 
+#include "grape/ipc2/ip.h"
 #include "grape/utils/enums.h"
-#include "grape/utils/ip.h"
 
 namespace grape::ipc2 {
 
@@ -24,7 +24,7 @@ struct [[nodiscard]] Locator {
   static constexpr auto DEFAULT_PORT = 7447;
 
   Protocol protocol{ Protocol::TCP };
-  utils::IPAddress address{};
+  IPAddress address{};
   std::uint16_t port{ DEFAULT_PORT };
 
   /// Construct from string representation. String must be formatted as `protocol/address:port`.
@@ -50,7 +50,7 @@ struct [[nodiscard]] UUID {
   auto proto_str = std::string(enums::name(loc.protocol));
   std::ranges::transform(proto_str, proto_str.begin(), ::tolower);
   auto addr_str = toString(loc.address);
-  if (loc.address.version == utils::IPAddress::Version::IPv6) {
+  if (loc.address.version == IPAddress::Version::IPv6) {
     addr_str.insert(0, 1, '[');
     addr_str.push_back(']');
   }

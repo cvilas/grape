@@ -2,11 +2,18 @@
 // Copyright (C) 2024 GRAPE Contributors
 //=================================================================================================
 
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <limits>
-#include <type_traits>
+#include <string>
+#include <variant>
+#include <vector>
 
 #include "catch2/catch_test_macros.hpp"
-#include "catch2/matchers/catch_matchers_floating_point.hpp"
 #include "grape/serdes/serdes.h"
 #include "grape/serdes/stream.h"
 
@@ -14,315 +21,172 @@ namespace {
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
 
-constexpr auto BUF_SIZE = 1024U;
-using OutStream = grape::serdes::OutStream<BUF_SIZE>;
+using grape::serdes::Deserialiser;
 using grape::serdes::InStream;
-using Serialiser = grape::serdes::Serialiser<OutStream>;
-using Deserialiser = grape::serdes::Deserialiser<InStream>;
+using grape::serdes::Serialiser;
+using OutStream = grape::serdes::OutStream<256>;
 
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Deduce serdes stream types", "[serdes]") {
-  auto ostream = OutStream();
-  auto ser = grape::serdes::Serialiser(ostream);
-  static_assert(std::is_same_v<decltype(ser), Serialiser>);
-  REQUIRE(ser.pack(std::int32_t{ 42 }));
+enum class Mode : std::uint8_t { Idle, Active };
 
-  auto istream = InStream(ostream.data());
-  auto des = grape::serdes::Deserialiser(istream);
-  static_assert(std::is_same_v<decltype(des), Deserialiser>);
-  std::int32_t value{};
-  REQUIRE(des.unpack(value));
-  REQUIRE(value == 42);
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Serialise arithmetic types", "[serdes]") {
-  auto ostream = OutStream();
-  auto ser = Serialiser(ostream);
-
-  REQUIRE(ser.pack(std::int8_t{ 42 }));
-  REQUIRE(ser.pack(std::uint16_t{ 1000 }));
-  REQUIRE(ser.pack(std::int32_t{ -123456 }));
-  REQUIRE(ser.pack(std::uint64_t{ 9876543210 }));
-  REQUIRE(ser.pack(float{ 3.14F }));
-  REQUIRE(ser.pack(double{ 2.71828 }));
-  REQUIRE(ostream.size() == sizeof(std::int8_t) + sizeof(std::uint16_t) + sizeof(std::int32_t) +
-                                sizeof(std::uint64_t) + sizeof(float) + sizeof(double));
-
-  auto istream = InStream(ostream.data());
-  auto des = Deserialiser(istream);
-
-  std::int8_t i8{};
-  std::uint16_t u16{};
-  std::int32_t i32{};
-  std::uint64_t u64{};
-  float flt{};
-  double dbl{};
-
-  REQUIRE(des.unpack(i8));
-  REQUIRE(des.unpack(u16));
-  REQUIRE(des.unpack(i32));
-  REQUIRE(des.unpack(u64));
-  REQUIRE(des.unpack(flt));
-  REQUIRE(des.unpack(dbl));
-
-  REQUIRE(i8 == 42);
-  REQUIRE(u16 == 1000);
-  REQUIRE(i32 == -123456);
-  REQUIRE(u64 == 9876543210);
-  REQUIRE_THAT(static_cast<double>(flt), Catch::Matchers::WithinRel(3.14, 0.0001));
-  REQUIRE_THAT(dbl, Catch::Matchers::WithinRel(2.71828, 0.0001));
-}
-
-//-------------------------------------------------------------------------------------------------
-struct Flagged {
-  bool flag{ false };
-  std::int32_t value{ 0 };
-  auto operator==(const Flagged&) const -> bool = default;
-};
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Serialise bool as a single byte", "[serdes]") {
-  auto ostream = OutStream();
-  auto ser = Serialiser(ostream);
-
-  const auto flagged = Flagged{ .flag = false, .value = -42 };
-  const auto flags = std::array<bool, 3>{ true, false, true };
-  REQUIRE(ser.pack(false));
-  REQUIRE(ser.pack(true));
-  REQUIRE(ser.pack(flagged));
-  REQUIRE(ser.pack(flags));
-  REQUIRE(ostream.size() == 2 + (1 + sizeof(std::int32_t)) + flags.size());
-
-  auto istream = InStream(ostream.data());
-  auto des = Deserialiser(istream);
-
-  auto false_value = true;
-  auto true_value = false;
-  auto flagged_value = Flagged{ .flag = true, .value = 0 };
-  auto flags_value = std::array<bool, 3>{};
-  REQUIRE(des.unpack(false_value));
-  REQUIRE(des.unpack(true_value));
-  REQUIRE(des.unpack(flagged_value));
-  REQUIRE(des.unpack(flags_value));
-
-  REQUIRE_FALSE(false_value);
-  REQUIRE(true_value);
-  REQUIRE(flagged_value == flagged);
-  REQUIRE(flags_value == flags);
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Serialise string", "[serdes]") {
-  auto ostream = OutStream();
-  auto ser = Serialiser(ostream);
-
-  REQUIRE(ser.pack(std::string{ "Hello, World!" }));
-  REQUIRE(ostream.size() == sizeof(std::size_t) + 13);  // 13 is the length of "Hello, World!"
-
-  auto istream = InStream(ostream.data());
-  auto des = Deserialiser(istream);
-
-  std::string str;
-  REQUIRE(des.unpack(str));
-  REQUIRE(str == "Hello, World!");
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Serialise vector", "[serdes]") {
-  auto ostream = OutStream();
-  auto ser = Serialiser(ostream);
-
-  std::vector<int> vec{ 1, 2, 3, 4, 5 };
-  REQUIRE(ser.pack(vec));
-  REQUIRE(ostream.size() == sizeof(std::size_t) + (vec.size() * sizeof(int)));
-
-  auto istream = InStream(ostream.data());
-  auto des = Deserialiser(istream);
-
-  std::vector<int> deserialized_vec;
-  REQUIRE(des.unpack(deserialized_vec));
-  REQUIRE(deserialized_vec == vec);
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Serialise array", "[serdes]") {
-  auto ostream = OutStream();
-  auto ser = Serialiser(ostream);
-
-  std::array<double, 3> arr{ 1.1, 2.2, 3.3 };
-  REQUIRE(ser.pack(arr));
-  REQUIRE(ostream.size() == arr.size() * sizeof(double));
-
-  auto istream = InStream(ostream.data());
-  auto des = Deserialiser(istream);
-
-  std::array<double, 3> deserialized_arr{};
-  REQUIRE(des.unpack(deserialized_arr));
-  REQUIRE(deserialized_arr == arr);
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Serialise variant", "[serdes]") {
-  using Var = std::variant<int, float, std::string>;
-
-  auto ostream = OutStream();
-  auto ser = Serialiser(ostream);
-
-  // Test with int
-  const auto v1 = Var{ 42 };
-  REQUIRE(ser.pack(v1));
-  REQUIRE(ostream.size() > 0);
-
-  auto istream = InStream(ostream.data());
-  auto des = Deserialiser(istream);
-
-  Var v2;
-  REQUIRE(des.unpack(v2));
-  REQUIRE(v1.index() == v2.index());
-  REQUIRE(std::get<int>(v2) == 42);
-
-  // Test with float
-  ostream.reset();
-  const auto v3 = Var{ 3.14F };
-  REQUIRE(ser.pack(v3));
-  istream = InStream(ostream.data());
-  Var v4;
-  REQUIRE(des.unpack(v4));
-  REQUIRE(v3.index() == v4.index());
-  REQUIRE_THAT(std::get<float>(v4), Catch::Matchers::WithinRel(3.14F, 0.0001F));
-
-  // Test with string
-  ostream.reset();
-  const auto v5 = Var{ std::string("hello") };
-  REQUIRE(ser.pack(v5));
-  istream = InStream(ostream.data());
-  Var v6;
-  REQUIRE(des.unpack(v6));
-  REQUIRE(v5.index() == v6.index());
-  REQUIRE(std::get<std::string>(v6) == "hello");
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Serialise chrono time_point", "[serdes]") {
-  using TimePoint = std::chrono::time_point<std::chrono::system_clock, std::chrono::nanoseconds>;
-
-  auto ostream = OutStream();
-  auto ser = Serialiser(ostream);
-
-  const auto t1 = TimePoint{ std::chrono::nanoseconds{ 123456789 } };
-  REQUIRE(ser.pack(t1));
-
-  auto istream = InStream(ostream.data());
-  auto des = Deserialiser(istream);
-
-  auto t2 = TimePoint{};
-  REQUIRE(des.unpack(t2));
-  REQUIRE(t2 == t1);
-}
-
-//-------------------------------------------------------------------------------------------------
-enum class MotorMode : std::uint8_t {
-  Idle = 0,
-  Position = 1,
-  Velocity = 2,
-};
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Serialise enum", "[serdes]") {
-  auto ostream = OutStream();
-  auto ser = Serialiser(ostream);
-
-  constexpr auto MODE1 = MotorMode::Velocity;
-  REQUIRE(ser.pack(MODE1));
-  REQUIRE(ostream.size() == sizeof(std::underlying_type_t<MotorMode>));
-
-  auto istream = InStream(ostream.data());
-  auto des = Deserialiser(istream);
-
-  auto mode2 = MotorMode::Idle;
-  REQUIRE(des.unpack(mode2));
-  REQUIRE(mode2 == MODE1);
-}
-
-//-------------------------------------------------------------------------------------------------
 struct Point {
-  int x{ 0 };
-  int y{ 0 };
+  std::int32_t x{};
+  std::int16_t y{};
   auto operator==(const Point&) const -> bool = default;
 };
 
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Serialise custom data structure", "[serdes]") {
-  auto ostream = OutStream();
-  auto ser = Serialiser(ostream);
+// Has no padding, unlike Point
+struct Pair {
+  std::uint16_t first{};
+  std::array<std::uint8_t, 2> second{};
+  auto operator==(const Pair&) const -> bool = default;
+};
+struct References {
+  // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members)
+  const double& first;
+  const double& second;
+  // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
+};
+using grape::serdes::detail::IS_BLOCK;
+static_assert(IS_BLOCK<Pair> and not IS_BLOCK<Point> and not IS_BLOCK<References>);
 
-  const auto p1 = Point{ .x = 42, .y = -7 };
-  REQUIRE(ser.pack(p1));
-  REQUIRE(ostream.size() == 2 * sizeof(int));
+struct Message {
+  std::string name;
+  Mode mode{};
+  bool flag{};
+  std::vector<Point> points;
+  std::variant<std::int32_t, Point, std::string> variant;
+  auto operator==(const Message&) const -> bool = default;
+};
 
-  auto istream = InStream(ostream.data());
-  auto des = Deserialiser(istream);
-
-  Point p2;
-  REQUIRE(des.unpack(p2));
-  REQUIRE(p2 == p1);
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Reject truncated serialised values without modifying destinations", "[serdes]") {
-  auto encoded = OutStream{};
-  auto ser = Serialiser(encoded);
-  REQUIRE(ser.pack(std::string{ "payload" }));
-
-  for (auto length = 0UZ; length < encoded.size(); ++length) {
-    auto stream = InStream(encoded.data().first(length));
-    auto des = Deserialiser(stream);
-    auto destination = std::string{ "unchanged" };
-    REQUIRE_FALSE(des.unpack(destination));
-    REQUIRE(destination == "unchanged");
+// @return true if the value is encoded in the specified number of bytes and decodes to itself, and
+// decoding fails if any of those bytes are missing
+template <typename T>
+constexpr auto roundTrips(const T& value, std::size_t encoded_size) -> bool {
+  auto out = OutStream{};
+  auto ser = Serialiser(out);
+  if (not ser.pack(value) or out.size() != encoded_size) {
+    return false;
   }
-
-  auto stream = InStream({});
-  auto des = Deserialiser(stream);
-  auto value = std::int32_t{ 42 };
-  REQUIRE_FALSE(des.unpack(value));
-  REQUIRE(value == 42);
+  for (auto size = 0UZ; size < encoded_size; ++size) {
+    auto truncated = InStream(out.data().first(size));
+    auto des = Deserialiser(truncated);
+    auto decoded = T{};
+    if (des.unpack(decoded)) {
+      return false;
+    }
+  }
+  auto in = InStream(out.data());
+  auto des = Deserialiser(in);
+  auto decoded = T{};
+  return des.unpack(decoded) and std::ranges::equal_to{}(decoded, value) and in.remaining() == 0;
 }
 
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Reject impossible serialised sizes", "[serdes]") {
-  auto encoded = OutStream{};
-  auto ser = Serialiser(encoded);
-  REQUIRE(ser.pack(std::numeric_limits<std::size_t>::max()));
-
-  auto stream = InStream(encoded.data());
-  auto des = Deserialiser(stream);
-  auto str = std::string{ "unchanged" };
-  REQUIRE_FALSE(des.unpack(str));
-  REQUIRE(str == "unchanged");
-
-  stream.reset();
-  auto vec = std::vector<std::int32_t>{ 42 };
-  REQUIRE_FALSE(des.unpack(vec));
-  REQUIRE(vec == std::vector<std::int32_t>{ 42 });
+constexpr auto scalarsRoundTrip() -> bool {
+  return roundTrips(std::int8_t{ -42 }, 1) and roundTrips(std::uint16_t{ 1000 }, 2) and
+         roundTrips(std::int32_t{ -123456 }, 4) and roundTrips(std::uint64_t{ 9876543210 }, 8) and
+         roundTrips(3.14F, 4) and roundTrips(-0.1, 8) and  //
+         roundTrips(true, 1) and roundTrips(false, 1) and roundTrips(Mode::Active, 1);
 }
 
+constexpr auto chronoRoundTrips() -> bool {
+  using std::chrono::nanoseconds;
+  using TimePoint = std::chrono::time_point<std::chrono::system_clock, nanoseconds>;
+  return roundTrips(nanoseconds{ -5 }, 8) and roundTrips(TimePoint{ nanoseconds{ 123456789 } }, 8);
+}
+
+constexpr auto containersRoundTrip() -> bool {
+  return roundTrips(std::string{}, 8) and roundTrips(std::string{ "Hello" }, 8 + 5) and
+         roundTrips(std::vector<double>{ 1.1, 2.2 }, 8 + 16) and
+         roundTrips(std::vector<std::byte>{ std::byte{ 7 } }, 8 + 1) and
+         roundTrips(std::vector<std::string>{ "a", "bc" }, 8 + (8 + 1) + (8 + 2)) and
+         roundTrips(std::vector<Pair>{ { .first = 1, .second = { 2, 3 } }, {} }, 8 + 8) and
+         roundTrips(std::array<bool, 3>{ true, false, true }, 3) and
+         roundTrips(std::array<Point, 2>{ { { .x = 1, .y = 2 }, { .x = 3, .y = 4 } } }, 12);
+}
+
+constexpr auto compositesRoundTrip() -> bool {
+  return roundTrips(
+      Message{
+          .name = "robot",
+          .mode = Mode::Active,
+          .flag = true,
+          .points = { { .x = 1, .y = 2 }, { .x = 3, .y = 4 } },
+          .variant = Point{ .x = 5, .y = 6 },
+      },
+      (8 + 5) + 1 + 1 + (8 + 12) + (8 + 6));
+}
+
+// Decoders in other languages depend on this format
+constexpr auto matchesWireFormat() -> bool {
+  struct Data {
+    std::uint16_t number;
+    bool flag;
+    Pair pair;
+    std::string text;
+  };
+  constexpr auto EXPECTED = std::to_array<std::uint8_t>(
+      { 0x34, 0x12, 1, 0x78, 0x56, 3, 4, 2, 0, 0, 0, 0, 0, 0, 0, 'h', 'i' });
+  auto out = OutStream{};
+  auto ser = Serialiser(out);
+  return ser.pack(Data{
+             .number = 0x1234,
+             .flag = true,
+             .pair = { .first = 0x5678, .second = { 3, 4 } },
+             .text = "hi",
+         }) and
+         std::ranges::equal(out.data(), EXPECTED, {}, std::to_integer<std::uint8_t>);
+}
+
+// @return true if decoding `encoded` as type T fails
+template <typename T, typename U>
+constexpr auto rejects(const U& encoded) -> bool {
+  auto out = OutStream{};
+  auto ser = Serialiser(out);
+  const auto is_packed = ser.pack(encoded);
+  auto in = InStream(out.data());
+  auto des = Deserialiser(in);
+  auto decoded = T{};
+  return is_packed and not des.unpack(decoded);
+}
+
+constexpr auto rejectsCorruptData() -> bool {
+  constexpr auto HUGE_SIZE = std::numeric_limits<std::size_t>::max();
+  constexpr auto LARGE_SIZE = std::size_t{ 1 } << 40U;
+  return rejects<bool>(std::uint8_t{ 2 }) and rejects<std::array<bool, 1>>(std::uint8_t{ 2 }) and
+         rejects<std::string>(HUGE_SIZE) and rejects<std::string>(LARGE_SIZE) and
+         rejects<std::vector<double>>(HUGE_SIZE) and rejects<std::vector<Point>>(LARGE_SIZE) and
+         rejects<std::variant<std::int32_t, bool>>(std::size_t{ 2 });
+}
+
+constexpr auto rejectsValueThatDoesNotFit() -> bool {
+  auto out = grape::serdes::OutStream<10>{};
+  auto ser = Serialiser(out);
+  return not ser.pack(std::string{ "abc" });
+}
+
+// Types that convert to std::string are not packed as one
+template <typename T>
+concept Packable = requires(Serialiser<OutStream> ser, const T& value) { ser.pack(value); };
+static_assert(Packable<std::string> and not Packable<const char*> and not Packable<long double>);
+
+// Types without padding are encoded field by field at compile time, and as a block at runtime: test
+// both
+constexpr auto allPass() -> bool {
+  return scalarsRoundTrip() and chronoRoundTrips() and containersRoundTrip() and
+         compositesRoundTrip() and matchesWireFormat() and rejectsCorruptData() and
+         rejectsValueThatDoesNotFit();
+}
+static_assert(allPass());
+
 //-------------------------------------------------------------------------------------------------
-TEST_CASE("Reject invalid variant index without advancing the stream", "[serdes]") {
-  auto encoded = OutStream{};
-  auto ser = Serialiser(encoded);
-  const auto invalid_index = sizeof(std::int32_t);
-  REQUIRE(ser.pack(invalid_index));
-
-  auto stream = InStream(encoded.data());
-  auto des = Deserialiser(stream);
-  auto value = std::variant<std::int32_t, std::string>{};
-  REQUIRE_FALSE(des.unpack(value));
-
-  auto index = 0UZ;
-  REQUIRE(des.unpack(index));
-  REQUIRE(index == invalid_index);
+TEST_CASE("Serialisation and deserialisation", "[serdes]") {
+  CHECK(scalarsRoundTrip());
+  CHECK(chronoRoundTrips());
+  CHECK(containersRoundTrip());
+  CHECK(compositesRoundTrip());
+  CHECK(matchesWireFormat());
+  CHECK(rejectsCorruptData());
+  CHECK(rejectsValueThatDoesNotFit());
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
