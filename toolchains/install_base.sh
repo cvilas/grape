@@ -26,3 +26,6 @@ libpipewire-0.3-dev libwayland-dev libdecor-0-dev liburing-dev
 
 # Install shader compiler (GLSL to SPIR-V) for GPU rendering modules
 sudo apt-get install -y glslang-tools
+
+# Install libcamera for camera modules
+sudo apt-get install -y libcamera-dev libcamera-ipa libcamera-tools
