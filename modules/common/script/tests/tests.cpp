@@ -2,14 +2,25 @@
 // Copyright (C) 2023 GRAPE Contributors
 //=================================================================================================
 
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <numbers>
+#include <string>
+#include <string_view>
+#include <utility>
 
 #include "catch2/catch_test_macros.hpp"
+#include "catch2/matchers/catch_matchers_exception.hpp"
 #include "catch2/matchers/catch_matchers_floating_point.hpp"
 #include "grape/exception.h"
 #include "grape/script/script.h"
 
 namespace {
+
+using grape::script::ConfigScript;
+using grape::script::ConfigTable;
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
 
@@ -32,10 +43,8 @@ test_array = {90, 28, 16}
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("[configuration script tests]", "[script]") {
-  const auto script = grape::script::ConfigScript(std::string(TEST_CONFIG));
+  const auto script = ConfigScript::fromString(TEST_CONFIG);
   const auto root_table = script.table();
-
-  using grape::script::ConfigTable;
 
   SECTION("can parse all supported types") {
     // string
@@ -91,7 +100,7 @@ TEST_CASE("[configuration script tests]", "[script]") {
     const auto sz = array.size();
     CHECK(sz == 3);
     const auto expected = std::array<int, 3>{ 90, 28, 16 };
-    for (size_t i = 0; i < sz; ++i) {
+    for (std::size_t i = 0; i < sz; ++i) {
       const auto elem_result = array.read<int>(i);
       CHECK(elem_result.has_value());
       const auto& elem = elem_result.value();
@@ -155,7 +164,99 @@ TEST_CASE("errroneous script throws exception", "[script]") {
     name = "Jane Smith", -- syntax error: ',' character
   )";
 
-  CHECK_THROWS_AS(grape::script::ConfigScript(std::string(ERROR_SCRIPT)), grape::Exception);
+  CHECK_THROWS_AS(ConfigScript::fromString(ERROR_SCRIPT), grape::Exception);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("scripts that raise errors throw exceptions", "[script]") {
+  CHECK_THROWS_AS(ConfigScript::fromString("error('message')"), grape::Exception);
+  CHECK_THROWS_AS(ConfigScript::fromString("error({})"), grape::Exception);
+  CHECK_THROWS_AS(ConfigScript::fromString("error()"), grape::Exception);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("scripts load from file", "[script]") {
+  const auto path = std::filesystem::temp_directory_path() / "grape_script_test.lua";
+  std::ofstream(path) << "value = 42";
+  CHECK(ConfigScript::fromFile(path).table().read<int>("value") == 42);
+  std::filesystem::remove(path);
+  CHECK_THROWS_AS(ConfigScript::fromFile(path), grape::Exception);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("integers are read only if they fit the requested type", "[script]") {
+  const auto table = ConfigScript::fromString(R"(
+    whole = 65.0
+    fraction = 3.7
+    negative = -1
+    too_large = 65536
+    huge = 1e10
+    not_a_number = 0/0
+    max = math.maxinteger
+    text = "10"
+  )")
+                         .table();
+
+  CHECK(table.read<int>("whole") == 65);
+  CHECK(table.read<std::int64_t>("max") == INT64_MAX);
+  CHECK(table.read<std::int8_t>("negative") == -1);
+  CHECK(table.read<int>("too_large") == 65536);
+
+  const auto unparsable = std::unexpected(ConfigTable::Error::Unparsable);
+  CHECK(table.read<int>("fraction") == unparsable);
+  CHECK(table.read<unsigned int>("negative") == unparsable);
+  CHECK(table.read<std::uint16_t>("too_large") == unparsable);
+  CHECK(table.read<int>("huge") == unparsable);
+  CHECK(table.read<int>("not_a_number") == unparsable);
+  CHECK(table.read<int>("text") == unparsable);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("strings keep embedded null characters", "[script]") {
+  const auto table = ConfigScript::fromString(R"(text = "ab\0cd")").table();
+  CHECK(table.read<std::string>("text") == std::string("ab\0cd", 5));
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("standard libraries are not part of the configuration", "[script]") {
+  const auto table = ConfigScript::fromString("a = math.abs(-1); _G.b = 2").table();
+  const auto not_found = std::unexpected(ConfigTable::Error::NotFound);
+  CHECK(table.read<bool>("debug") == not_found);
+  CHECK(table.read<std::string>("_VERSION") == not_found);
+  CHECK(table.readOrThrow<int>("a") == 1);
+  CHECK(table.readOrThrow<int>("b") == 2);
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("metamethods do not run when reading", "[script]") {
+  const auto table = ConfigScript::fromString(R"(
+    a = 1
+    setmetatable(_G, { __index = function(_, key) error("undefined " .. key) end })
+  )")
+                         .table();
+  CHECK(table.read<int>("a") == 1);
+  CHECK(table.read<int>("missing") == std::unexpected(ConfigTable::Error::NotFound));
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("errors name the full path to the value", "[script]") {
+  using Catch::Matchers::Message;
+  const auto root = ConfigScript::fromString("robots = { { pose = { x = 'one' } } }").table();
+  const auto robots = root.readOrThrow<ConfigTable>("robots");
+  const auto pose = robots.readOrThrow<ConfigTable>(0).readOrThrow<ConfigTable>("pose");
+  CHECK_THROWS_MATCHES(pose.readOrThrow<float>("x"), grape::Exception,
+                       Message("Error reading robots[0].pose.x: Unparsable"));
+  CHECK_THROWS_MATCHES(robots.readOrThrow<ConfigTable>(1), grape::Exception,
+                       Message("Error reading robots[1]: NotFound"));
+  CHECK_THROWS_MATCHES(root.readOrThrow<int>("missing"), grape::Exception,
+                       Message("Error reading missing: NotFound"));
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("tables outlive the script object", "[script]") {
+  auto table = ConfigScript::fromString("inner = { value = 1 }").table();
+  const auto moved = std::move(table);
+  CHECK(moved.readOrThrow<ConfigTable>("inner").read<int>("value") == 1);
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)

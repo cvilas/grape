@@ -34,7 +34,7 @@ auto main(int argc, const char* argv[]) -> int {
   (void)argc;
   (void)argv;
   try {
-    const auto script = grape::script::ConfigScript(std::string(CONFIG));
+    const auto script = grape::script::ConfigScript::fromString(CONFIG);
     const auto record = PersonnelRecord::fromConfig(script.table());
     std::println("From configuration, name='{}', age={}.", record.name, record.age);
     return EXIT_SUCCESS;
@@ -47,7 +47,7 @@ auto main(int argc, const char* argv[]) -> int {
 //-------------------------------------------------------------------------------------------------
 auto PersonnelRecord::fromConfig(const grape::script::ConfigTable& table) -> PersonnelRecord {
   return {
-    .age = static_cast<unsigned int>(table.readOrThrow<int>("age")),
+    .age = table.readOrThrow<unsigned int>("age"),
     .name = table.readOrThrow<std::string>("name"),
   };
 }

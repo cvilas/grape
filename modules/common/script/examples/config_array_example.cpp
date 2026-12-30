@@ -55,7 +55,7 @@ auto main(int argc, const char* argv[]) -> int {
   (void)argc;
   (void)argv;
   try {
-    const auto script = grape::script::ConfigScript(std::string(CONFIG));
+    const auto script = grape::script::ConfigScript::fromString(CONFIG);
     const auto robot_cluster = RobotCluster::fromConfig(script.table());
     std::println("Cluster '{}' has following robots:", robot_cluster.name);
     for (const auto& robot : robot_cluster.members) {

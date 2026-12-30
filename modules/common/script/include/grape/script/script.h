@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -24,77 +25,83 @@ namespace grape::script {
 
 class ConfigTable;  //!< Forward declaration. Interface description is further down
 
-//=================================================================================================
-/// Concept defines data types that can be parsed from a configuration script
+/// Integers that can be parsed from a configuration script. Excludes bool and character types.
 template <typename T>
-concept Parsable = std::is_same_v<T, bool> ||         //
-                   std::is_same_v<T, int> ||          //
-                   std::is_same_v<T, float> ||        //
-                   std::is_same_v<T, double> ||       //
-                   std::is_same_v<T, std::string> ||  //
-                   std::is_same_v<T, ConfigTable>;
+concept ParsableInteger = std::same_as<T, signed char> || std::same_as<T, unsigned char> ||  //
+                          std::same_as<T, short> || std::same_as<T, unsigned short> ||
+                          std::same_as<T, int> || std::same_as<T, unsigned int> ||  //
+                          std::same_as<T, long> || std::same_as<T, unsigned long> ||
+                          std::same_as<T, long long> || std::same_as<T, unsigned long long>;
+
+/// Data types that can be parsed from a configuration script
+template <typename T>
+concept Parsable = std::same_as<T, bool> || ParsableInteger<T> ||        //
+                   std::same_as<T, float> || std::same_as<T, double> ||  //
+                   std::same_as<T, std::string> || std::same_as<T, ConfigTable>;
 
 //=================================================================================================
-/// Opens a configuration script, parses it and provides access to the root configuration table.
-/// Use ConfigTable to access values in the table.
+/// Runs a configuration script and provides access to its global variables as a table.
+///
+/// Scripts have access to all Lua standard libraries, including those that run programs and modify
+/// files. Only load scripts from trusted sources.
 class ConfigScript {
 public:
-  explicit ConfigScript(const std::string& script_string);
-  explicit ConfigScript(const std::filesystem::path& script_path);
+  /// Runs a script file. Throws on error.
+  [[nodiscard]] static auto fromFile(const std::filesystem::path& path) -> ConfigScript;
+
+  /// Runs a script held in a string. Throws on error.
+  [[nodiscard]] static auto fromString(std::string_view script) -> ConfigScript;
 
   /// @return top level configuration table
   [[nodiscard]] auto table() const -> ConfigTable;
 
 private:
   ConfigScript();
-  static void exitLua(lua_State* state);
+  void run(int load_status);
   std::shared_ptr<lua_State> lua_state_;
 };
 
 //=================================================================================================
 /// A configuration table is a collection of key-value pairs or an array of values. See example
 /// programs for usage.
+///
+/// Values are read as written in the script. Metatables have no effect.
+///
+/// Not thread-safe: use a script, and all tables that originate from it, from one thread at a time.
 class ConfigTable {
 public:
   enum class Error : std::uint8_t {
     NotFound,    //!< Key or index not found
-    Unparsable,  //!< Value could not be converted into user requested data type
+    Unparsable,  //!< Value cannot be represented in the user requested data type
   };
 
-  /// @brief Reads a key-value pair from the table
+  /// Reads the value at a key
   /// @tparam T The value data type
-  /// @param key The key to read
-  /// @return Value of the specified key if found, error code otherwise.
+  /// @param key The key to read. Use '.' to reach into nested tables. Eg: "robot.pose.x"
+  /// @return The value if found, error code otherwise.
   template <Parsable T>
   [[nodiscard]] auto read(const std::string& key) const -> std::expected<T, Error>;
 
-  /// Convenience method that throws instead
+  /// Reads the value at an array index
   /// @tparam T The value data type
-  /// @param key The key to read
-  /// @return Value of the specified key if found
+  /// @param index The location within the array to read from. Indices start at zero.
+  /// @return The value if found, error code otherwise.
+  template <Parsable T>
+  [[nodiscard]] auto read(std::size_t index) const -> std::expected<T, Error>;
+
+  /// Convenience method that throws instead
   template <Parsable T>
   [[nodiscard]] auto readOrThrow(const std::string& key) const -> T;
 
-  /// If this table holds an array of values instead of key-value pairs, read the value at
-  /// a specific index.
-  /// @tparam T The value data type
-  /// @param index The location within the array to read from. Indices start at zero.
-  /// @return Value at the specified index, if found; error code otherwise.
-  template <Parsable T>
-  [[nodiscard]] auto read(size_t index) const -> std::expected<T, Error>;
-
   /// Convenience method that throws instead
-  /// @tparam T The value data type
-  /// @param index The location within the array to read from. Indices start at zero.
-  /// @return Value at the specified index
   template <Parsable T>
-  [[nodiscard]] auto readOrThrow(size_t index) const -> T;
+  [[nodiscard]] auto readOrThrow(std::size_t index) const -> T;
 
   /// Returns the number of elements in the table if the table is an array, else 0
-  [[nodiscard]] auto size() const -> size_t;
+  [[nodiscard]] auto size() const -> std::size_t;
 
   ~ConfigTable();
-  ConfigTable(ConfigTable&& other) noexcept;
+  ConfigTable(ConfigTable&& other) noexcept = default;
 
   auto operator=(ConfigTable&& other) noexcept -> ConfigTable& = delete;
   ConfigTable(const ConfigTable&) = delete;
@@ -103,47 +110,46 @@ public:
 private:
   friend ConfigScript;
 
-  /// Private constructor. Objects typically created by ConfigScript or objects of this class.
   /// @param lua_state Lua interpreter state
   /// @param lua_table_ref Reference to the table in the registry
-  explicit ConfigTable(std::shared_ptr<lua_State> lua_state, int lua_table_ref);
+  /// @param path Location of the table in the script, for error messages
+  ConfigTable(std::shared_ptr<lua_State> lua_state, int lua_table_ref, std::string path);
 
-  [[nodiscard]] auto readBool(const std::string& key) const
-      -> std::expected<bool, ConfigTable::Error>;
+  /// Type that holds any value of type T in the script
+  template <Parsable T>
+  using Native = std::conditional_t<ParsableInteger<T>, std::int64_t,
+                                    std::conditional_t<std::floating_point<T>, double, T>>;
 
-  [[nodiscard]] auto readInt(const std::string& key) const
-      -> std::expected<int, ConfigTable::Error>;
+  /// Converts a value from the script to the user requested type
+  template <Parsable T>
+  [[nodiscard]] static auto convert(Native<T> value) -> std::expected<T, Error>;
 
-  [[nodiscard]] auto readFloat(const std::string& key) const
-      -> std::expected<float, ConfigTable::Error>;
+  /// Reads a value as one of the Native types
+  template <typename T, typename Key>
+  [[nodiscard]] auto readNative(const Key& key) const -> std::expected<T, Error>;
 
-  [[nodiscard]] auto readDouble(const std::string& key) const
-      -> std::expected<double, ConfigTable::Error>;
-
-  [[nodiscard]] auto readString(const std::string& key) const
-      -> std::expected<std::string, ConfigTable::Error>;
-
-  [[nodiscard]] auto readTable(const std::string& key) const
-      -> std::expected<ConfigTable, ConfigTable::Error>;
-
-  [[nodiscard]] auto readBool(size_t index) const -> std::expected<bool, ConfigTable::Error>;
-
-  [[nodiscard]] auto readInt(size_t index) const -> std::expected<int, ConfigTable::Error>;
-
-  [[nodiscard]] auto readFloat(size_t index) const -> std::expected<float, ConfigTable::Error>;
-
-  [[nodiscard]] auto readDouble(size_t index) const -> std::expected<double, ConfigTable::Error>;
-
-  [[nodiscard]] auto readString(size_t index) const
-      -> std::expected<std::string, ConfigTable::Error>;
-
-  [[nodiscard]] auto readTable(size_t index) const
-      -> std::expected<ConfigTable, ConfigTable::Error>;
+  [[nodiscard]] auto pathTo(const std::string& key) const -> std::string;
+  [[nodiscard]] auto pathTo(std::size_t index) const -> std::string;
 
   std::shared_ptr<lua_State> lua_state_;
   int lua_table_ref_;
-  size_t size_{};
+  std::string path_;
 };
+
+//-------------------------------------------------------------------------------------------------
+// Defined in the source file, to keep Lua out of this header
+// clang-format off
+extern template auto ConfigTable::readNative(const std::string&) const -> std::expected<bool, Error>;
+extern template auto ConfigTable::readNative(const std::string&) const -> std::expected<std::int64_t, Error>;
+extern template auto ConfigTable::readNative(const std::string&) const -> std::expected<double, Error>;
+extern template auto ConfigTable::readNative(const std::string&) const -> std::expected<std::string, Error>;
+extern template auto ConfigTable::readNative(const std::string&) const -> std::expected<ConfigTable, Error>;
+extern template auto ConfigTable::readNative(const std::size_t&) const -> std::expected<bool, Error>;
+extern template auto ConfigTable::readNative(const std::size_t&) const -> std::expected<std::int64_t, Error>;
+extern template auto ConfigTable::readNative(const std::size_t&) const -> std::expected<double, Error>;
+extern template auto ConfigTable::readNative(const std::size_t&) const -> std::expected<std::string, Error>;
+extern template auto ConfigTable::readNative(const std::size_t&) const -> std::expected<ConfigTable, Error>;
+// clang-format on
 
 //-------------------------------------------------------------------------------------------------
 constexpr auto toString(ConfigTable::Error code) -> std::string_view {
@@ -152,59 +158,45 @@ constexpr auto toString(ConfigTable::Error code) -> std::string_view {
 
 //-------------------------------------------------------------------------------------------------
 template <Parsable T>
-inline auto ConfigTable::read(const std::string& key) const
-    -> std::expected<T, ConfigTable::Error> {
-  if constexpr (std::is_same_v<T, bool>) {
-    return readBool(key);
-  } else if constexpr (std::is_same_v<T, int>) {
-    return readInt(key);
-  } else if constexpr (std::is_same_v<T, float>) {
-    return readFloat(key);
-  } else if constexpr (std::is_same_v<T, double>) {
-    return readDouble(key);
-  } else if constexpr (std::is_same_v<T, std::string>) {
-    return readString(key);
-  } else if constexpr (std::is_same_v<T, ConfigTable>) {
-    return readTable(key);
+auto ConfigTable::convert(Native<T> value) -> std::expected<T, Error> {
+  if constexpr (ParsableInteger<T>) {
+    if (not std::in_range<T>(value)) {
+      return std::unexpected(Error::Unparsable);
+    }
   }
+  return static_cast<T>(std::move(value));
 }
 
 //-------------------------------------------------------------------------------------------------
 template <Parsable T>
-inline auto ConfigTable::readOrThrow(const std::string& key) const -> T {
-  auto option = read<T>(key);
-  if (not option) {
-    panic(std::format("Error reading {}: {}", key, toString(option.error())));
-  }
-  return std::move(option).value();
+auto ConfigTable::read(const std::string& key) const -> std::expected<T, Error> {
+  return readNative<Native<T>>(key).and_then(convert<T>);
 }
 
 //-------------------------------------------------------------------------------------------------
 template <Parsable T>
-inline auto ConfigTable::read(size_t index) const -> std::expected<T, ConfigTable::Error> {
-  if constexpr (std::is_same_v<T, bool>) {
-    return readBool(index);
-  } else if constexpr (std::is_same_v<T, int>) {
-    return readInt(index);
-  } else if constexpr (std::is_same_v<T, float>) {
-    return readFloat(index);
-  } else if constexpr (std::is_same_v<T, double>) {
-    return readDouble(index);
-  } else if constexpr (std::is_same_v<T, std::string>) {
-    return readString(index);
-  } else if constexpr (std::is_same_v<T, ConfigTable>) {
-    return readTable(index);
-  }
+auto ConfigTable::read(std::size_t index) const -> std::expected<T, Error> {
+  return readNative<Native<T>>(index).and_then(convert<T>);
 }
 
 //-------------------------------------------------------------------------------------------------
 template <Parsable T>
-inline auto ConfigTable::readOrThrow(size_t index) const -> T {
-  auto option = read<T>(index);
-  if (not option) {
-    panic(std::format("Error reading [{}]: {}", index, toString(option.error())));
+auto ConfigTable::readOrThrow(const std::string& key) const -> T {
+  auto result = read<T>(key);
+  if (not result) {
+    panic(std::format("Error reading {}: {}", pathTo(key), toString(result.error())));
   }
-  return std::move(option).value();
+  return std::move(result).value();
+}
+
+//-------------------------------------------------------------------------------------------------
+template <Parsable T>
+auto ConfigTable::readOrThrow(std::size_t index) const -> T {
+  auto result = read<T>(index);
+  if (not result) {
+    panic(std::format("Error reading {}: {}", pathTo(index), toString(result.error())));
+  }
+  return std::move(result).value();
 }
 
 }  // namespace grape::script

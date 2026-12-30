@@ -7,6 +7,11 @@ Configuration and scripting support using [Lua](https://www.lua.org/).
 ## Design considerations
 
 - Simple API to parse static configuration data organised as key-value pairs in tables
+- Values are read as written: no implicit conversions, no metamethods. Integers that don't fit the
+  requested type are errors.
+- Standard library names are not visible as configuration
+- Scripts can run programs and modify files (`os`, `io`). Only load them from trusted sources.
+- Not thread-safe: use a script and its tables from one thread at a time
 - Scripting language features:
   - Simple and minimal syntax
   - Supports math expressions and references. Example
@@ -34,7 +39,7 @@ Lua is integrated directly into the module (not as an external project), for the
 
 - Lua is distributed with a Makefile that hardcodes compiler and build options, making it 
   impossible to build with different toolchains. A custom CMake build script is provided to 
-  overcome this problem. For consistency, it makes sense to integrare sources with the build script.
+  overcome this problem. For consistency, it makes sense to integrate sources with the build script.
 - Custom build script eliminates external dependencies (eg: readline) and platform idiosyncracies.
 - Lua releases are infrequent. Minor releases are years apart. The codebase consists of a handful 
   of C files. Therefore the maintenance overhead is negligible.

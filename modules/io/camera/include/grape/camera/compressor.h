@@ -26,7 +26,7 @@ public:
 
   /// Constructor
   /// @param cb callback to trigger when compressed image is available
-  /// @param speed compression speed. range=[1 (slow, max comp.), 65537 (fast, min comp.)]
+  /// @param speed compression speed. range=[1 (slow, max comp.), 65535 (fast, min comp.)]
   Compressor(std::uint16_t speed, Callback&& cb);
 
   /// Compress an image and trigger callback when done
