@@ -4,20 +4,12 @@
 
 #pragma once
 
+#include <cstdint>
+#include <string_view>
+
 #include "grape/utils/enums.h"
 
 namespace grape::joystick {
-
-// Types of supported controls on a joystick
-enum class ControlType : std::uint8_t {
-  Unknown,
-  Axis,    //!< Axis control
-  Button,  //!< Button control
-};
-
-constexpr auto toString(ControlType type) -> std::string_view {
-  return grape::enums::name(type);
-}
 
 // Identifiers for axes, keys and buttons
 enum class ControlId : std::uint8_t {
