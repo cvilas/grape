@@ -117,19 +117,20 @@ jobs:
       - name: Run unit tests (gcc)
         run: cmake --build build/native --target check --parallel "$(nproc)"
 
+      # Uses the llvm build directory, to reuse the external dependencies built there
       - name: Configure (asan + ubsan)
         if: ${{ matrix.name == 'x86_64' }}
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             if git diff --quiet "${BUILD_CHANGED_MODULES_REF}" HEAD -- \
               CMakeLists.txt CMakePresets.json gbs external toolchains; then
-              cmake --preset llvm-asan-ubsan -DBUILD_MODULES="" \
+              cmake --preset llvm-asan-ubsan -B build/llvm --fresh -DBUILD_MODULES="" \
                 -DBUILD_CHANGED_MODULES="${BUILD_CHANGED_MODULES_REF}"
             else
-              cmake --preset llvm-asan-ubsan -DBUILD_MODULES=all
+              cmake --preset llvm-asan-ubsan -B build/llvm --fresh -DBUILD_MODULES=all
             fi
           else
-            cmake --preset llvm-asan-ubsan -DBUILD_MODULES=all
+            cmake --preset llvm-asan-ubsan -B build/llvm --fresh -DBUILD_MODULES=all
           fi
 
       - name: Build and run unit tests (asan + ubsan)
@@ -137,7 +138,7 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: cmake --build build/llvm-asan-ubsan --target check --parallel "$(nproc)"
+        run: cmake --build build/llvm --target check --clean-first --parallel "$(nproc)"
 
       - name: Report ccache stats
         run: ccache -s
