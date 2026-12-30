@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.0](https://github.com/cvilas/grape/compare/v1.2.0...v1.3.0) (2026-12-30)
+
+
+### Features
+
+* **script:** adds double to parsable configuration types ([#452](https://github.com/cvilas/grape/issues/452)) ([770190f](https://github.com/cvilas/grape/commit/770190fed5c1c761a874a78f950719bba0b99551))
+
+
+### Bug Fixes
+
+* **conio:** makes program options parse and round-trip values correctly ([#457](https://github.com/cvilas/grape/issues/457)) ([2dab3ef](https://github.com/cvilas/grape/commit/2dab3ef58a7e7f094d56bb9adae727b12c6b8f9b))
+
 ## [1.2.0](https://github.com/cvilas/grape/compare/v1.1.0...v1.2.0) (2026-12-29)
 
 
