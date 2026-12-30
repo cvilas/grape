@@ -13,7 +13,7 @@
   - Monospace white text annotations and labels
   - Auto initialised visually pleasing trace colors 
 - Functional but minimal interactive controls
-  - Pointer left click + move up/down: pan vertically
+  - Left drag up/down: pan vertically
   - Scroll wheel: zoom along X axis, with undo support
   - Ctrl + Scroll: zoom in and out Y axis, centered at the cursor
   - Double click: resets view
@@ -24,14 +24,21 @@
 
 ## Implementation
 
-The renderer follows these rules to be CPU-, GPU- and memory-efficient:
+- Batches draw calls. One large draw is cheaper than many small ones
+- Submits at most the lowest and highest sample per pixel column of each trace. Nothing visible is lost
+- Passes data from the writer to the render thread through a lock-free queue
+- Keeps the most recent samples of a trace contiguous in memory
+- Allocates memory up front. Rendering does not, unless the window grows
+- Caches glyphs in textures
 
-- Minimises draw calls per frame. (One large draw is cheaper than many small ones)
-- Keeps data buffers contiguous and pre-allocated for cache coherence
-- Uses lock-free, wait-free queues to marshall data from frontend to rendering backend
-- Decimates visual data to screen resolution; i.e., does't submit more vertices than there are 
-  pixels. Uses min-max instead of stride to preserve peaks.
-- Caches static text as textures for reuse
+### Benchmarks
+
+```bash
+grape_plot_bench
+gbs/tools/compare_bench.sh plot [<commit>]   # compare the working tree with a commit
+```
+
+No display is needed.
 
 ### Plot Window Layout
 

@@ -46,6 +46,8 @@ struct Color {
   std::uint8_t g = 0;
   std::uint8_t b = 0;
   std::uint8_t a = 0;
+
+  constexpr auto operator==(const Color&) const -> bool = default;
 };
 
 }  // namespace grape::plot
