@@ -15,8 +15,8 @@
 #include <unistd.h>
 
 #include "catch2/catch_test_macros.hpp"
+#include "grape/scope_guard.h"
 #include "grape/shared_memory.h"
-#include "grape/utils/scope_guard.h"
 
 namespace {
 

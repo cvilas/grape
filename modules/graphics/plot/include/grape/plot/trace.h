@@ -11,10 +11,10 @@
 #include <string_view>
 #include <utility>  // for pair
 
+#include "grape/compiler_attributes.h"
 #include "grape/mpscq.h"
 #include "grape/plot/snapshot_buffer.h"
 #include "grape/plot/style.h"
-#include "grape/utils/attributes.h"
 
 namespace grape::plot {
 

@@ -10,7 +10,7 @@
 #include <string>
 #include <utility>
 
-#include "grape/utils/stacktrace.h"
+#include "grape/stacktrace.h"
 
 namespace grape {
 
@@ -31,8 +31,7 @@ public:
   /// @param message A context-specific description of the error
   /// @param location Source location where the error was triggered
   /// @param trace Stack trace leading to error
-  Exception(const std::string& message, const std::source_location& location,
-            utils::StackTrace trace)
+  Exception(const std::string& message, const std::source_location& location, StackTrace trace)
     : std::runtime_error{ message }, location_{ location }, trace_{ std::move(trace) } {
   }
 
@@ -48,7 +47,7 @@ public:
   }
 
   /// @return Backtrace leading up to exception
-  [[nodiscard]] auto trace() const noexcept GRAPE_LIFETIMEBOUND -> const utils::StackTrace& {
+  [[nodiscard]] auto trace() const noexcept GRAPE_LIFETIMEBOUND -> const StackTrace& {
     return trace_;
   }
 
@@ -57,7 +56,7 @@ public:
 
 private:
   std::source_location location_;
-  utils::StackTrace trace_;
+  StackTrace trace_;
 };
 
 /// User function to throw an exception
@@ -66,7 +65,7 @@ template <typename T = Exception>
 [[noreturn]] constexpr void
 panic(const std::string& message,
       const std::source_location& location = std::source_location::current(),
-      utils::StackTrace trace = utils::StackTrace::current()) {
+      StackTrace trace = StackTrace::current()) {
   throw T{ message, location, std::move(trace) };
 }
 

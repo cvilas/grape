@@ -21,10 +21,10 @@
 #include <unistd.h>
 
 #include "catch2/catch_test_macros.hpp"
+#include "grape/compiler_attributes.h"
 #include "grape/exception.h"
 #include "grape/log/logger.h"
 #include "grape/log/sinks/file_sink.h"
-#include "grape/utils/attributes.h"
 
 namespace {
 

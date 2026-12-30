@@ -4,7 +4,7 @@
 
 declare_module(
   NAME conio
-  DEPENDS_ON_MODULES "base"
+  DEPENDS_ON_MODULES "base;utils"
   DEPENDS_ON_EXTERNAL_PROJECTS "")
 
 # library sources
@@ -15,7 +15,7 @@ set(SOURCES src/program_options.cpp src/conio.cpp)
 # library target
 define_module_library(
   NAME conio
-  PUBLIC_LINK_LIBS "grape::base"
+  PUBLIC_LINK_LIBS "grape::base;grape::utils"
   PRIVATE_LINK_LIBS ""
   SOURCES ${SOURCES}
   PUBLIC_HEADERS ${HEADERS}

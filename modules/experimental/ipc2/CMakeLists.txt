@@ -2,7 +2,8 @@
 # Copyright (C) 2023 GRAPE Contributors
 # =================================================================================================
 
-# declare_module(NAME ipc2 DEPENDS_ON_MODULES "base" DEPENDS_ON_EXTERNAL_PROJECTS "zenohc;zenohcxx")
+# declare_module(NAME ipc2 DEPENDS_ON_MODULES "base;utils" DEPENDS_ON_EXTERNAL_PROJECTS
+# "zenohc;zenohcxx")
 
 find_package(zenohc ${ZENOHC_VERSION_REQUIRED} REQUIRED)
 find_package(zenohcxx ${ZENOHCXX_VERSION_REQUIRED} REQUIRED)
@@ -16,7 +17,7 @@ set(SOURCES src/common.cpp src/ipc_zenoh.h src/session.cpp src/publisher.cpp src
 # library target
 define_module_library(
   NAME ipc2
-  PUBLIC_LINK_LIBS grape::base
+  PUBLIC_LINK_LIBS "grape::base;grape::utils"
   PRIVATE_LINK_LIBS ""
   SOURCES ${SOURCES}
   PUBLIC_HEADERS ${HEADERS}

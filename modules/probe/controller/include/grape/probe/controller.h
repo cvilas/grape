@@ -12,10 +12,10 @@
 #include <string_view>
 #include <vector>
 
+#include "grape/compiler_attributes.h"
 #include "grape/mpscq.h"
 #include "grape/probe/signal.h"
 #include "grape/probe/type_id.h"  // for NumericType, toTypeId
-#include "grape/utils/attributes.h"
 #include "grape/utils/enums.h"
 
 namespace grape::probe {

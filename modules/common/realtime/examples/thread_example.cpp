@@ -11,9 +11,9 @@
 #include <optional>
 #include <print>
 
+#include "grape/compiler_attributes.h"
 #include "grape/realtime/schedule.h"
 #include "grape/realtime/thread.h"
-#include "grape/utils/attributes.h"
 
 namespace {
 

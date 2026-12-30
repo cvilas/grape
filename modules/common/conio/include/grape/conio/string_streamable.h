@@ -7,7 +7,7 @@
 #include <sstream>
 #include <vector>
 
-#include "grape/utils/attributes.h"
+#include "grape/compiler_attributes.h"
 
 namespace grape::conio {
 

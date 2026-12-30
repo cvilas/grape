@@ -4,7 +4,7 @@
 
 declare_module(
   NAME script
-  DEPENDS_ON_MODULES "base"
+  DEPENDS_ON_MODULES "base;utils"
   DEPENDS_ON_EXTERNAL_PROJECTS "")
 
 # library sources
@@ -14,7 +14,7 @@ set(SOURCES src/script.cpp)
 # library target
 define_module_library(
   NAME script
-  PUBLIC_LINK_LIBS "grape::base"
+  PUBLIC_LINK_LIBS "grape::base;grape::utils"
   PRIVATE_LINK_LIBS lualib
   SOURCES ${SOURCES}
   PUBLIC_HEADERS ${HEADERS}

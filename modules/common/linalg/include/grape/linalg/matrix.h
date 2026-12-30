@@ -18,7 +18,7 @@
 #include <type_traits>
 #include <utility>
 
-#include "grape/utils/attributes.h"
+#include "grape/compiler_attributes.h"
 
 namespace grape::linalg {
 

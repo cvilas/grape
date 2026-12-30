@@ -13,7 +13,7 @@
 #include <tuple>
 #include <utility>  // for move
 
-#include "grape/utils/cpu.h"
+#include "grape/cpu.h"
 
 namespace {
 //-------------------------------------------------------------------------------------------------

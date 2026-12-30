@@ -15,7 +15,7 @@
 #include <span>
 #include <string_view>
 
-#include "grape/utils/utils.h"
+#include "grape/compiler_attributes.h"
 
 namespace grape {
 
@@ -35,6 +35,13 @@ void write(Integer value) noexcept {
   }
 }
 
+//-------------------------------------------------------------------------------------------------
+// Path from the "modules" directory onwards, or the whole path if it has none
+auto modulePath(std::string_view path GRAPE_LIFETIMEBOUND) -> std::string_view {
+  const auto pos = path.find("modules");
+  return (pos == std::string_view::npos) ? path : path.substr(pos);
+}
+
 }  // namespace
 
 //-------------------------------------------------------------------------------------------------
@@ -48,7 +55,7 @@ void Exception::print() noexcept {
     }
   } catch (const grape::Exception& ex) {
     const auto& loc = ex.location();
-    const auto loc_fname = utils::truncate(loc.file_name(), "modules");
+    const auto loc_fname = modulePath(loc.file_name());
     write("\nException: ");
     write(ex.what());
     write("\nin\n");

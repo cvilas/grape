@@ -25,10 +25,10 @@
 #include <imgui/imgui.h>                             // for ImGuiDataType_, ImGuiIO
 #include <implot/implot.h>                           // for ImPlotPoint, ImPlotAxi...
 
+#include "grape/compiler_attributes.h"
 #include "grape/exception.h"      // for panic
 #include "grape/probe/signal.h"   // for Signal
 #include "grape/probe/type_id.h"  // for TypeId, length
-#include "grape/utils/attributes.h"
 
 struct ImGuiContext;
 struct ImPlotContext;

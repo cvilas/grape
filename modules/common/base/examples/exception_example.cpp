@@ -2,16 +2,13 @@
 // Copyright (C) 2023 GRAPE Contributors
 //=================================================================================================
 
-#include <format>
+#include <cstdlib>
 
 #include "grape/exception.h"
-#include "grape/utils/enums.h"
 
 namespace {
-enum class MyException : std::uint8_t { Bad, RealBad };
-
 [[noreturn]] void functionThatThrows() {
-  grape::panic(std::format("Boom!! [{}]", grape::enums::name(MyException::RealBad)));
+  grape::panic("Boom!!");
 }
 
 [[noreturn]] void doWork() {

@@ -8,9 +8,9 @@
 #include <string>
 #include <vector>
 
-#include "grape/utils/attributes.h"
+#include "grape/compiler_attributes.h"
 
-namespace grape::utils {
+namespace grape {
 
 //=================================================================================================
 /// Captures stack trace (similar to std::stacktrace)
@@ -24,4 +24,4 @@ private:
   static constexpr auto MAX_FRAMES = 16U;
   std::vector<std::string> symbol_list_;
 };
-}  // namespace grape::utils
+}  // namespace grape

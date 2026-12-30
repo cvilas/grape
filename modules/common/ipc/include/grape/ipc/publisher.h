@@ -6,9 +6,9 @@
 
 #include "grape/ipc/raw_publisher.h"
 #include "grape/ipc/topic.h"
+#include "grape/scope_guard.h"
 #include "grape/serdes/serdes.h"
 #include "grape/serdes/stream.h"
-#include "grape/utils/scope_guard.h"
 
 namespace grape::ipc {
 

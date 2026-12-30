@@ -16,10 +16,10 @@
 
 #include "async_sorter.h"
 #include "gpu.h"
+#include "grape/compiler_attributes.h"
 #include "grape/splat/examiner_camera.h"
 #include "grape/splat/math.h"
 #include "grape/splat/splat.h"
-#include "grape/utils/attributes.h"
 
 namespace grape::splat {
 

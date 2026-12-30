@@ -18,7 +18,7 @@
 #include <SDL3/SDL_gpu.h>
 #include <SDL3/SDL_video.h>
 
-#include "grape/utils/attributes.h"
+#include "grape/compiler_attributes.h"
 
 namespace grape::splat::gpu {
 

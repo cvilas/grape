@@ -13,7 +13,7 @@
 #include <imgui/imgui.h>
 #include <implot/implot.h>
 
-#include "grape/utils/attributes.h"
+#include "grape/compiler_attributes.h"
 
 namespace {
 //=================================================================================================

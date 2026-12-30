@@ -8,9 +8,9 @@
 #include <span>
 #include <vector>
 
+#include "grape/compiler_attributes.h"
 #include "grape/exception.h"
 #include "grape/plot/style.h"
-#include "grape/utils/attributes.h"
 
 namespace grape::plot {
 

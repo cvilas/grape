@@ -29,9 +29,9 @@
 #include <sys/time.h>  // for timeval
 #include <unistd.h>    // for close, read
 
+#include "grape/compiler_attributes.h"
 #include "grape/joystick/controls.h"
-#include "grape/utils/attributes.h"
-#include "grape/utils/scope_guard.h"
+#include "grape/scope_guard.h"
 #include "grape/wall_clock.h"
 
 struct timeval;

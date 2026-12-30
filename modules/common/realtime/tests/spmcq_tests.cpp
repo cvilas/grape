@@ -26,8 +26,8 @@
 
 #include "catch2/catch_test_macros.hpp"
 #include "catch2/generators/catch_generators.hpp"
+#include "grape/cpu.h"
 #include "grape/realtime/spmcq.h"
-#include "grape/utils/cpu.h"
 #include "grape/wall_clock.h"
 
 namespace {
