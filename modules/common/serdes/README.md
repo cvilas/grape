@@ -25,6 +25,7 @@ Serialisation and deserialisation facility for structured data
 - Extends functionality to custom types automatically for decomposable public structs
 - Good documentation (spec., usage)
 - Error handling preferably as return codes instead of exceptions
+- Safe on corrupt data: sizes are checked against the data available before allocating
 - Suitable for resource-constrained systems (eg: bare metal systems)
 - Minimal additional software dependencies
 - (Optional) Self-describing [Note 2] (i.e. meta information is contained within data)

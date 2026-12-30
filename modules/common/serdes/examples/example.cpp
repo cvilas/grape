@@ -98,7 +98,7 @@ auto main(int argc, const char* argv[]) -> int {
       return EXIT_FAILURE;
     }
     auto istream = InStream(maybe_data.value());
-    std::println("Read {} bytes from '{}'", istream.size(), FILENAME);
+    std::println("Read {} bytes from '{}'", istream.remaining(), FILENAME);
 
     // deserialise
     auto state2 = State{};

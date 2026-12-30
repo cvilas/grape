@@ -4,8 +4,9 @@
 
 #pragma once
 
-#include <algorithm>  // std::copy_n
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <span>
 
 #include "grape/compiler_attributes.h"
@@ -23,48 +24,31 @@ public:
   /// @param data data span to write
   /// @return true on success. false if buffer doesn't have enough space. Nothing is written if so.
   [[nodiscard]] constexpr auto write(std::span<const std::byte> data) -> bool {
-    const auto len = data.size_bytes();
-    if (offset_ + len > MAX_SIZE) [[unlikely]] {
+    if (size_ + data.size() > MAX_SIZE) [[unlikely]] {
       return false;
     }
-    const auto to = std::span{ buf_ }.subspan(offset_, len);
-    std::ranges::copy(data, to.begin());
-    offset_ += len;
+    std::ranges::copy(data, std::span{ buf_ }.subspan(size_).begin());
+    size_ += data.size();
     return true;
   }
 
-  /// @return Pointer to the stream buffer
-  [[nodiscard]] constexpr auto data() -> std::span<std::byte> {
-    return { buf_.data(), offset_ };
-  }
-
-  /// @return Immutable pointer to the stream buffer
+  /// @return Data written so far
   [[nodiscard]] constexpr auto data() const -> std::span<const std::byte> {
-    return { buf_.data(), offset_ };
+    return { buf_.data(), size_ };
   }
 
-  /// @return Number of bytes written so far in the stream buffer
+  /// @return Number of bytes written so far
   [[nodiscard]] constexpr auto size() const -> std::size_t {
-    return offset_;
+    return size_;
   }
 
-  /// @return maximum number of bytes the stream buffer can hold
-  [[nodiscard]] constexpr auto capacity() const -> std::size_t {
-    return buf_.max_size();
-  }
-
-  /// Set next writing position to 'n' bytes behind the current positon
-  constexpr void rewind(std::size_t n) {
-    offset_ = (n < offset_) ? (offset_ - n) : 0U;
-  }
-
-  /// Reset next writing position to the beginning of the stream buffer
+  /// Discard data written so far
   constexpr void reset() {
-    offset_ = 0U;
+    size_ = 0U;
   }
 
 private:
-  std::size_t offset_{ 0 };
+  std::size_t size_{ 0 };
   std::array<std::byte, MAX_SIZE> buf_{};
 };
 
@@ -74,7 +58,7 @@ class InStream {
 public:
   /// Initialise
   /// @param data Serialised data to decode
-  explicit constexpr InStream(std::span<const std::byte> data GRAPE_LIFETIMEBOUND) : stream_(data) {
+  explicit constexpr InStream(std::span<const std::byte> data GRAPE_LIFETIMEBOUND) : data_(data) {
   }
 
   /// Reads bytes into user-provided location
@@ -82,34 +66,22 @@ public:
   /// @return true on success, false if stream doesn't contain the requested number of bytes.
   /// Nothing is read if so.
   [[nodiscard]] constexpr auto read(std::span<std::byte> to) -> bool {
-    const auto len = to.size_bytes();
-    if (offset_ + len > stream_.size()) [[unlikely]] {
+    if (offset_ + to.size() > data_.size()) [[unlikely]] {
       return false;
     }
-    const auto from = stream_.subspan(offset_, len);
-    std::ranges::copy(from, to.begin());
-    offset_ += len;
+    std::ranges::copy(data_.subspan(offset_, to.size()), to.begin());
+    offset_ += to.size();
     return true;
   }
 
-  /// @return Number of bytes in the stream buffer
-  [[nodiscard]] constexpr auto size() const -> std::size_t {
-    return stream_.size_bytes();
-  }
-
-  /// Set next reading position to 'n' bytes behind the current positon
-  constexpr void rewind(std::size_t n) {
-    offset_ = (n < offset_) ? (offset_ - n) : 0U;
-  }
-
-  /// Reset next reading position to the beginning of the stream buffer
-  constexpr void reset() {
-    offset_ = 0U;
+  /// @return Number of bytes left to read
+  [[nodiscard]] constexpr auto remaining() const -> std::size_t {
+    return data_.size() - offset_;
   }
 
 private:
   std::size_t offset_{ 0 };
-  std::span<const std::byte> stream_;
+  std::span<const std::byte> data_;
 };
 
 static_assert(WritableStream<OutStream<1>>);

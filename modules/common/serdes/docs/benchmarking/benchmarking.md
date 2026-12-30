@@ -26,138 +26,53 @@ The requirements stated in the [README](../../README.md) narrowed down third-par
 
 The main advantage With `zenoh::Bytes` is convenience, as it comes with Zenoh IPC. However, Zettascale advises against using it in performance-critical use-cases (as of Oct 2024). Also, we would like something that is standalone, as serialisation is used not just with IPC. Therefore it was eliminated as an option.
 
-For the rest of them, representative [benchmarks](./examples/bench.cpp) (on X86-64) are as follows: 
+## Benchmarks
 
-```c++
-// benchmarked data structure
-struct Person {
-  std::string name;
-  std::int32_t id{};
-  std::string email;
-  std::vector<float> scores;
-};
+[bench.cpp](./bench.cpp) compares them, along with [zpp_bits](https://github.com/eyalz800/zpp_bits), and the schema-based [FlatBuffers](https://flatbuffers.dev) and [Protobuf](https://protobuf.dev), on
 
-// Source data to serialise
-auto generatePerson() -> Person {
-  return {
-    .name = "John Doe", .id = 25, .email = "john.doe@example.com", .scores = { 2.1f, 3.2f, 4.5f }
-  };
-}
+- `Pose`: a timestamp and 7 `double`s in nested structs
+- `Person`: 2 short strings, an integer and a vector of 3 `float`s
+- `Cloud`: a vector of 10,000 `float`s
 
-```
+Median CPU time as gcc 16 / clang 23, on ARM64 (Apple M1 Pro, Linux):
 
-```text
-------------------------------------------------------------------
-Benchmark                     CPU time    Serialised Data Size
-------------------------------------------------------------------
-bmFastCDRSerialize            15.6 ns     58 bytes
-bmFastCDRDeserialize          24.8 ns         
-bmCDRSerialize                24.9 ns     64 bytes
-bmCDRDeserialize              34.3 ns
-bmMsgpackSerialize            17.3 ns     48 bytes
-bmMsgpackDeserialize           114 ns         
-bmFlexBufferSerialize          172 ns     63 bytes
-bmFlexBufferDeserialize       31.3 ns         
-bmGrapeSerialize              11.0 ns     56 bytes (This module's custom implementation)
-bmGrapeDeserialize            26.1 ns         
-```
+| | Pose pack (ns) | unpack (ns) | bytes | Person pack (ns) | unpack (ns) | bytes | Cloud pack (µs) | unpack (µs) |
+|---|---|---|---|---|---|---|---|---|
+| grape | 0.8 / 0.8 | 0.8 / 0.7 | 64 | 6.7 / 6.9 | 7.6 / 7.3 | 68 | 0.86 / 0.81 | 0.83 / 0.52 |
+| zpp_bits | 1.4 / 0.8 | 0.8 / 0.8 | 64 | 5.6 / 5.9 | 7.3 / 7.9 | 56 | 0.88 / 0.81 | 0.83 / 0.87 |
+| FastCDR | 5.7 / 7.2 | 4.1 / 5.1 | 64 | 18 / 20 | 15 / 21 | 58 | 0.86 / 0.85 | 0.85 / 0.85 |
+| CDR | 39 / 31 | 36 / 25 | 64 | 53 / 34 | 34 / 59 | 64 | 0.86 / 0.89 | 0.86 / 0.84 |
+| MessagePack | 16 / 19 | 175 / 143 | 71 | 25 / 18 | 180 / 152 | 48 | 22 / 23 | 108 / 72 |
+| FlatBuffers | 36 / 38 | 15 / 13 | 96 | 39 / 44 | 20 / 24 | 96 | 0.54 / 0.55 | 0.54 / 0.55 |
+| FlexBuffers | 76 / 112 | 16 / 22 | 83 | 85 / 116 | 23 / 25 | 60 | 22 / 46 | 16 / 23 |
+| Protobuf | 52 / 48 | 95 / 93 | 72 | 89 / 87 | 152 / 151 | 48 | 0.86 / 0.86 | 0.86 / 0.89 |
 
-Scheme          | C++/Python interop | encode speed | decode speed | API simplicity | Documentation
-----------------|--------------------|--------------|--------------|----------------|---------------
-Grape (custom)  | ===                | ========     | ====         | ====           | ====
-FastCDR/FastCDR | -                  | =======      | ====         | ====           | =
-FastCDR/CDR     | =                  | ======       | ===          | ====           | ==
-Messagepack     | ====               | ===          | =            | ===            | ====
-Flexbuffers     | ====               | =            | ===          | ==             | ===
+- CDR is the standard encoding in DDS and ROS 2. FastCDR is the same without alignment padding. Both are from the FastCDR library.
+- Data is unpacked into an existing object. Creating strings and vectors costs an allocation each.
+- FlatBuffers and FlexBuffers can also read fields in place, without unpacking. This isn't measured.
+- Protobuf uses its generated classes. Copying to and from native structs isn't measured.
+- `Cloud` times below 1 µs are the cost of a `memcpy`, which itself measured between 0.5 and 0.9 µs. Differences between them aren't significant.
 
-FastCDR is simple and extremely fast. It modifies the existing CDR standard by essentially eliminating padding bytes added for alignment. There is no out-of-the-box Python support. The library also provides an implementation of CDR itself, specifically Extended CDR version 2. This is slightly slower but the advantage is that the spec is straightforward and well documented (see chapter 10 of the [DDS interoperability wire protocol](https://www.omg.org/spec/DDSI-RTPS/)), so we could write our own Python modules to support it.
+Scheme          | C++/Python interop | API simplicity | Documentation
+----------------|--------------------|----------------|---------------
+Grape (custom)  | ===                | ====           | ====
+FastCDR/FastCDR | -                  | ====           | =
+FastCDR/CDR     | =                  | ====           | ==
+Messagepack     | ====               | ===            | ====
+Flexbuffers     | ====               | ==             | ===
 
-Messagepack wins overall for painless interoperability, simple extensible API, good documentation and reasonable performance. It also produces the smallest serialised data size for high wire-level efficiency. The benchmarked data structure contained 44 bytes of data. MessagePack just adds 4 bytes in overhead.
+- grape and zpp_bits are the fastest, as they copy structs without padding as a block. FastCDR is next. All three simply pack bytes.
+- CDR is slower, but its specification is straightforward and well documented (see chapter 10 of the [DDS interoperability wire protocol](https://www.omg.org/spec/DDSI-RTPS/)).
+- MessagePack wins on interoperability, extensible API, documentation and size of small messages. It encodes each number separately, so large arrays are slow.
+- FlexBuffers decodes small messages quickly, but encodes slowly.
+- FlatBuffers and Protobuf let message definitions evolve. grape doesn't, and assumes that both ends have the same endianness.
 
-With FlatBuffers, deserialisation speed was genuinely impressive. On the contrary, serialisation speed was genuinely unimpressive.
+## How to run the benchmarks
 
-After reviewing third-party libraries, a proof of concept custom serialiser using a simple byte-packing scheme was implemented, just to see how well it would perform. Turns out it was comparable to FastCDR, the best performing in the list above. In retrospect, this is unsurprising - the two are conceptually equivalent after all. Additionally, the custom serialiser code is way shorter and simpler thanks to Modern C++ (`std::span`, `concept`).
+This is a standalone project, not part of the GRAPE build. It downloads the libraries, except Protobuf, which must be installed.
 
-## How to benchmark against third-party serialisation libraries
-
-- Add the third-party libs to `external/CMakeLists.txt`
-
-```cmake
-# -------------------------------------------------------------------------------------------------
-# FlatBuffers
-if(flatbuffers IN_LIST EXTERNAL_PROJECTS_LIST)
-  find_package(flatbuffers ${FLATBUFFERS_VERSION_REQUIRED} QUIET)
-  if(flatbuffers_FOUND)
-    message(STATUS "FlatBuffers: Using version ${flatbuffers_VERSION} from ${flatbuffers_DIR}")
-    add_dummy_target(flatbuffers)
-  else()
-    message(STATUS "FlatBuffers: Building ${FLATBUFFERS_VERSION_REQUIRED} from source")
-    set(FLATBUFFERS_CMAKE_ARGS ${EP_CMAKE_EXTRA_ARGS} 
-        -DFLATBUFFERS_BUILD_FLATC=OFF
-        -DFLATBUFFERS_BUILD_FLATLIB=ON 
-        -DFLATBUFFERS_BUILD_TESTS=OFF)
-    ExternalProject_Add(
-      flatbuffers
-      GIT_REPOSITORY "https://github.com/google/flatbuffers.git"
-      GIT_TAG v${FLATBUFFERS_VERSION_REQUIRED}
-      GIT_SHALLOW true
-      CMAKE_ARGS ${FLATBUFFERS_CMAKE_ARGS})
-  endif()
-endif()
-
-# -------------------------------------------------------------------------------------------------
-# MessagePack
-if(msgpack-cxx IN_LIST EXTERNAL_PROJECTS_LIST)
-  find_package(msgpack-cxx ${MSGPACK_VERSION_REQUIRED} QUIET)
-  if(msgpack-cxx_FOUND)
-    message(STATUS "MesssagePack: Using version ${msgpack-cxx_VERSION} from ${msgpack-cxx_DIR}")
-    add_dummy_target(msgpack-cxx)
-  else()
-    message(STATUS "MessagePack: Building ${MSGPACK_VERSION_REQUIRED} from source")
-    set(MSGPACK_CMAKE_ARGS ${EP_CMAKE_EXTRA_ARGS} 
-        -DMSGPACK_USE_BOOST=OFF 
-        -DMSGPACK_BUILD_DOCS=OFF
-        -DMSGPACK_BUILD_EXAMPLES=OFF 
-        -DMSGPACK_BUILD_TESTS=OFF)
-    ExternalProject_Add(
-      msgpack-cxx
-      GIT_REPOSITORY "https://github.com/msgpack/msgpack-c.git"
-      GIT_TAG cpp-${MSGPACK_VERSION_REQUIRED}
-      GIT_SHALLOW true
-      CMAKE_ARGS ${MSGPACK_CMAKE_ARGS})
-  endif()
-endif()
-
-# --------------------------------------------------------------------------------------------------
-# Fast CDR
-if(fastcdr IN_LIST EXTERNAL_PROJECTS_LIST)
-  find_package(fastcdr ${FASTCDR_VERSION_REQUIRED} QUIET)
-  if(fastcdr_FOUND)
-    message(STATUS "Fast-CDR: Using version ${fastcdr_VERSION} from ${fastcdr_DIR}")
-    add_dummy_target(fastcdr)
-  else()
-    message(STATUS "Fast-CDR: Building ${FASTCDR_VERSION_REQUIRED} from source")
-    ExternalProject_Add(
-      fastcdr
-      GIT_REPOSITORY "https://github.com/eprosima/fastcdr.git"
-      GIT_TAG v${FASTCDR_VERSION_REQUIRED}
-      GIT_SHALLOW true
-      CMAKE_ARGS ${EP_CMAKE_EXTRA_ARGS})
-  endif()
-endif()
-```
-
-- In `CMakeLists.txt` define the benchmark target as follows
-
-```cmake
-find_package(flatbuffers ${FLATBUFFERS_VERSION_REQUIRED} REQUIRED)
-find_package(fastcdr ${FASTCDR_VERSION_REQUIRED} REQUIRED)
-find_package(msgpack-cxx ${MSGPACK_VERSION_REQUIRED} REQUIRED)
-
-define_module_example(
-  NAME bench
-  SOURCES bench.cpp
-  PRIVATE_INCLUDE_PATHS ""
-  PRIVATE_LINK_LIBS benchmark::benchmark flatbuffers::flatbuffers fastcdr msgpack-cxx
-  PUBLIC_LINK_LIBS "")
+```bash
+cmake -S modules/common/serdes/docs/benchmarking -B build/serdes_comparison
+cmake --build build/serdes_comparison --target bench
+build/serdes_comparison/bench
 ```

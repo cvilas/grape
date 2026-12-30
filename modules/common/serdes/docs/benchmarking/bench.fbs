@@ -1,0 +1,23 @@
+namespace flat;
+
+table Pose {
+  nanoseconds: int64;
+  px: double;
+  py: double;
+  pz: double;
+  qx: double;
+  qy: double;
+  qz: double;
+  qw: double;
+}
+
+table Person {
+  name: string;
+  id: int32;
+  email: string;
+  scores: [float];
+}
+
+table Cloud {
+  points: [float];
+}

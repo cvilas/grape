@@ -4,76 +4,38 @@
 
 // Compile-time tests: a failure breaks the build
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
-#include <span>
-#include <string_view>
 
 #include "grape/serdes/stream.h"
 
 namespace {
 
-// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
+constexpr auto ONE_TWO = std::array{ std::byte{ 1 }, std::byte{ 2 } };
+constexpr auto THREE = std::array{ std::byte{ 3 } };
 
-template <std::size_t N>
-constexpr auto toBytes(const char (&str)[N]) -> std::array<std::byte, N - 1> {  // NOLINT
-  auto bytes = std::array<std::byte, N - 1>{};
-  for (auto i = 0UZ; i < bytes.size(); ++i) {
-    bytes.at(i) = static_cast<std::byte>(str[i]);
-  }
-  return bytes;
-}
-
-// OutStream: initial state, write, overflow, rewind and reset
+// OutStream: a write that doesn't fit leaves the stream unchanged
 static_assert([] {
-  grape::serdes::OutStream<10> out;
-  if (out.size() != 0 or out.capacity() != 10) {
-    return false;
-  }
-  constexpr auto HELLO = toBytes("Hello");
-  if (not out.write(HELLO) or out.size() != 5 or not std::ranges::equal(out.data(), HELLO)) {
-    return false;
-  }
-  constexpr auto FULL = toBytes("HelloWorld");
+  auto out = grape::serdes::OutStream<3>{};
+  const auto starts_empty = out.size() == 0 and out.data().empty();
+  const auto fits = out.write(ONE_TWO);
+  const auto overflows = not out.write(ONE_TWO) and std::ranges::equal(out.data(), ONE_TWO);
+  const auto fills = out.write(THREE) and out.size() == 3 and not out.write(THREE);
   out.reset();
-  constexpr auto BANG = toBytes("!");
-  if (not out.write(FULL) or out.write(BANG) or out.size() != 10) {
-    return false;
-  }
-  out.rewind(5);
-  if (out.size() != 5) {
-    return false;
-  }
-  out.reset();
-  return out.size() == 0;
+  return starts_empty and fits and overflows and fills and out.size() == 0 and out.write(THREE) and
+         std::ranges::equal(out.data(), THREE);
 }());
 
-// InStream: initial state, read, underflow, rewind and reset
+// InStream: a read of more than what's left leaves the stream unchanged
 static_assert([] {
-  constexpr auto SOURCE = toBytes("HelloWorld");
-  grape::serdes::InStream in(SOURCE);
-  if (in.size() != 10) {
-    return false;
-  }
-  auto hello = std::array<std::byte, 5>{};
-  if (not in.read(hello) or hello != toBytes("Hello")) {
-    return false;
-  }
-  in.rewind(3);
-  auto llo = std::array<std::byte, 3>{};
-  if (not in.read(llo) or llo != toBytes("llo")) {
-    return false;
-  }
-  in.reset();
-  auto again = std::array<std::byte, 5>{};
-  if (not in.read(again) or again != toBytes("Hello")) {
-    return false;
-  }
-  auto rest = std::array<std::byte, 5>{};
-  auto extra = std::array<std::byte, 1>{};
-  return in.read(rest) and not in.read(extra);
+  constexpr auto SOURCE = std::array{ std::byte{ 1 }, std::byte{ 2 }, std::byte{ 3 } };
+  auto in = grape::serdes::InStream(SOURCE);
+  auto two = std::array<std::byte, 2>{};
+  auto one = std::array<std::byte, 1>{};
+  return in.remaining() == 3 and in.read(two) and two == ONE_TWO and  //
+         not in.read(two) and in.remaining() == 1 and                 //
+         in.read(one) and one == THREE and in.remaining() == 0 and not in.read(one);
 }());
-
-// NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
 
 }  // namespace
