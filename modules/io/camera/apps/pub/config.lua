@@ -15,4 +15,4 @@ end
 
 camera_name="Kiyo"               -- 'hint'. partial name works
 pub_topic= hostname .. "/camera" -- IPC topic on which image data is published
-compression_speed=1              -- range [1(max compression), 65537(max speed)]
+compression_speed=1              -- range [1(max compression), 65535(max speed)]

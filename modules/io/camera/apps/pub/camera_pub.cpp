@@ -128,7 +128,7 @@ auto Publisher::Config::init(const script::ConfigTable& table) -> Publisher::Con
     //
     .camera_name = table.readOrThrow<std::string>("camera_name"),
     .pub_topic = table.readOrThrow<std::string>("pub_topic"),
-    .compression_speed = static_cast<std::uint16_t>(table.readOrThrow<int>("compression_speed")),
+    .compression_speed = table.readOrThrow<std::uint16_t>("compression_speed"),
   };
 }
 }  // namespace
@@ -200,7 +200,7 @@ auto main(int argc, char* argv[]) -> int {
       return EXIT_FAILURE;
     }
     grape::syslog::Note("Using config file '{}'", config_file_path.value().string());
-    const auto config_script = grape::script::ConfigScript(config_file_path.value());
+    const auto config_script = grape::script::ConfigScript::fromFile(config_file_path.value());
     const auto config = grape::camera::Publisher::Config::init(config_script.table());
 
     auto publisher = std::make_unique<grape::camera::Publisher>(config);
