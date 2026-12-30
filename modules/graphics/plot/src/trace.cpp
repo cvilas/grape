@@ -4,79 +4,48 @@
 
 #include "grape/plot/trace.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <utility>
+
+namespace {
+constexpr auto QUEUE_CAPACITY = 1024UZ;
+}
 
 namespace grape::plot {
 
 //-------------------------------------------------------------------------------------------------
-Trace::Trace(std::string name, std::size_t max_history)
-  : front_buffer_({ .frame_length = sizeof(Sample), .num_frames = QUEUE_CAPACITY })
+Trace::Trace(std::string name, Color color, std::size_t max_history)
+  : incoming_({ .frame_length = sizeof(Sample), .num_frames = QUEUE_CAPACITY })
   , name_(std::move(name))
-  , back_buffer_(max_history) {
-}
-
-//-------------------------------------------------------------------------------------------------
-auto Trace::name() const -> const std::string& {
-  return name_;
-}
-
-//-------------------------------------------------------------------------------------------------
-void Trace::setLineStyle(LineStyle style) {
-  line_style_ = style;
-}
-
-//-------------------------------------------------------------------------------------------------
-auto Trace::lineStyle() const -> LineStyle {
-  return line_style_;
-}
-
-//-------------------------------------------------------------------------------------------------
-void Trace::setPointStyle(PointStyle style) {
-  point_style_ = style;
-}
-
-//-------------------------------------------------------------------------------------------------
-auto Trace::pointStyle() const -> PointStyle {
-  return point_style_;
-}
-
-//-------------------------------------------------------------------------------------------------
-void Trace::setColor(Color col) {
-  color_ = col;
-}
-
-//-------------------------------------------------------------------------------------------------
-auto Trace::color() const -> Color {
-  return color_;
+  , color_(color)
+  , ring_(2 * max_history) {
 }
 
 //-------------------------------------------------------------------------------------------------
 void Trace::addData(const Sample& sample) {
-  if (sample.x < last_x_) {
-    // silently ignore unsorted data (plot window requires sorted X for binary search, decimation)
+  if (not std::isfinite(sample.x) or not std::isfinite(sample.y) or sample.x < last_x_) {
     return;
   }
   last_x_ = sample.x;
-  // silently drop data if front buffer is full
-  [[maybe_unused]] const auto ok = front_buffer_.visitToWrite(
+  std::ignore = incoming_.visitToWrite(
       [&](std::span<std::byte> frame) { std::memcpy(frame.data(), &sample, sizeof(Sample)); });
 }
 
 //-------------------------------------------------------------------------------------------------
-auto Trace::snapshot() -> View {
-  while (front_buffer_.visitToRead([&](std::span<const std::byte> frame) {
-    Sample sample{};
+auto Trace::history() -> std::span<const Sample> {
+  const auto capacity = ring_.size() / 2;
+  while (incoming_.visitToRead([this, capacity](std::span<const std::byte> frame) {
+    auto sample = Sample{};
     std::memcpy(&sample, frame.data(), sizeof(Sample));
-    back_buffer_.pushBack(sample);
+    ring_.at(next_) = sample;
+    ring_.at(next_ + capacity) = sample;
+    next_ = (next_ + 1) % capacity;
+    size_ = std::min(size_ + 1, capacity);
   })) {
   }
-  return {
-    .name = name_,
-    .samples = back_buffer_.view(),
-    .color = color_,
-    .line_style = line_style_,
-    .point_style = point_style_,
-  };
+  return std::span{ ring_ }.subspan(next_ + capacity - size_, size_);
 }
 
 }  // namespace grape::plot

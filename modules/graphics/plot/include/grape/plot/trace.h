@@ -4,72 +4,77 @@
 
 #pragma once
 
-#include <cstddef>  // for size_t
+#include <atomic>
+#include <cstddef>
 #include <limits>
 #include <span>
 #include <string>
-#include <string_view>
-#include <utility>  // for pair
+#include <vector>
 
 #include "grape/compiler_attributes.h"
 #include "grape/mpscq.h"
-#include "grape/plot/snapshot_buffer.h"
 #include "grape/plot/style.h"
 
 namespace grape::plot {
 
 //=================================================================================================
-/// A single 2D data trace rendered inside a Window.
+/// A single 2D data trace rendered inside a Window. Style can be set from any thread.
 class Trace {
 public:
-  // Name
-  [[nodiscard]] auto name() const GRAPE_LIFETIMEBOUND -> const std::string&;
+  [[nodiscard]] auto name() const GRAPE_LIFETIMEBOUND -> const std::string& {
+    return name_;
+  }
 
-  // line style
-  void setLineStyle(LineStyle style);
-  [[nodiscard]] auto lineStyle() const -> LineStyle;
+  void setLineStyle(LineStyle style) {
+    line_style_ = style;
+  }
+  [[nodiscard]] auto lineStyle() const -> LineStyle {
+    return line_style_;
+  }
 
-  // point style
-  void setPointStyle(PointStyle style);
-  [[nodiscard]] auto pointStyle() const -> PointStyle;
+  void setPointStyle(PointStyle style) {
+    point_style_ = style;
+  }
+  [[nodiscard]] auto pointStyle() const -> PointStyle {
+    return point_style_;
+  }
 
-  // color
-  void setColor(Color col);
-  [[nodiscard]] auto color() const -> Color;
+  void setColor(Color color) {
+    color_ = color;
+  }
+  [[nodiscard]] auto color() const -> Color {
+    return color_;
+  }
 
-  /// Append a single (x, y) data point. Writer thread only.
+  /// Append a data point. Call from one thread only.
+  /// @note Silently ignored if x is less than in the previous point, if x or y is not finite, or if
+  /// too many points were added since the last frame was rendered.
   void addData(const Sample& sample);
 
 private:
   friend class Window;
 
-  /// @brief Construct a new Trace object.
-  /// @param name The name of the trace.
-  /// @param max_history The maximum samples to retain in a snapshot.
-  explicit Trace(std::string name, std::size_t max_history);
+  /// @param name The name of the trace
+  /// @param color Initial colour
+  /// @param max_history Number of most recent samples to retain
+  Trace(std::string name, Color color, std::size_t max_history);
 
-  /// View of a trace snapshot (entire history). Samples are split into two contiguous spans in
-  /// chronological order; the second span is empty when the buffer hasn't wrapped.
-  struct View {
-    std::string_view name;
-    std::pair<std::span<const Sample>, std::span<const Sample>> samples;
-    Color color;
-    LineStyle line_style;
-    PointStyle point_style;
-  };
+  /// @return Retained samples, sorted by x. Valid until the next call. Call from the render thread.
+  [[nodiscard]] auto history() -> std::span<const Sample>;
 
-  /// Get a snapshot view of this trace. Only call from renderer thread. The returned view is valid
-  /// until the next call to snapshot().
-  auto snapshot() -> View;
-
-  static constexpr auto QUEUE_CAPACITY = 1024;
-  MPSCQueue front_buffer_;
+  MPSCQueue incoming_;  // From writer to render thread
   std::string name_;
-  SnapshotBuffer back_buffer_;
-  double last_x_ = std::numeric_limits<double>::lowest();
-  LineStyle line_style_{ LineStyle::Line };
-  PointStyle point_style_{ PointStyle::None };
-  Color color_{};
+  std::atomic<Color> color_;
+  std::atomic<LineStyle> line_style_{ LineStyle::Line };
+  std::atomic<PointStyle> point_style_{ PointStyle::None };
+  double last_x_{ std::numeric_limits<double>::lowest() };  // Used by the writer thread only
+
+  // Ring of the most recent samples, used by the render thread only. Each sample is stored twice,
+  // half the buffer apart, so that the ring can always be read as one contiguous span. Memory is
+  // allocated at construction only.
+  std::vector<Sample> ring_;
+  std::size_t next_{ 0 };  // Where to write the next sample, in the first half
+  std::size_t size_{ 0 };  // Number of samples retained
 };
 
 }  // namespace grape::plot

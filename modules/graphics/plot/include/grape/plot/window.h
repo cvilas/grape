@@ -18,9 +18,13 @@ enum class AxisId : std::uint8_t;
 //=================================================================================================
 /// 2D realtime plot window.
 ///
+/// createTrace(), trace() and isOpen() can be called from any thread. Call all other functions from
+/// the thread that created the window.
+///
 /// User interactions:
 /// - Scroll        : zoom X axis
 /// - Ctrl + Scroll : zoom Y axis
+/// - Drag          : pan Y axis
 /// - Double-click  : reset view
 /// - Drag legend   : move legend box
 /// - F             : toggle FPS counter
