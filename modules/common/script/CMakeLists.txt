@@ -19,7 +19,7 @@ define_module_library(
   SOURCES ${SOURCES}
   PUBLIC_HEADERS ${HEADERS}
   PRIVATE_INCLUDE_PATHS ""
-  SYSTEM_PRIVATE_INCLUDE_PATHS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua-5.5.0/src/)
+  SYSTEM_PRIVATE_INCLUDE_PATHS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua-5.5.1/src/)
 
 # Subprojects
 add_subdirectory(third_party)
