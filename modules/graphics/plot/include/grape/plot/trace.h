@@ -11,7 +11,7 @@
 #include <string_view>
 #include <utility>  // for pair
 
-#include "grape/fifo_buffer.h"
+#include "grape/mpscq.h"
 #include "grape/plot/snapshot_buffer.h"
 #include "grape/plot/style.h"
 #include "grape/utils/attributes.h"
@@ -62,8 +62,8 @@ private:
   /// until the next call to snapshot().
   auto snapshot() -> View;
 
-  static constexpr auto FIFO_CAPACITY = 1024;
-  FIFOBuffer front_buffer_;
+  static constexpr auto QUEUE_CAPACITY = 1024;
+  MPSCQueue front_buffer_;
   std::string name_;
   SnapshotBuffer back_buffer_;
   double last_x_ = std::numeric_limits<double>::lowest();

@@ -30,7 +30,9 @@ Delegate each real-time task to it's own `Thread` instance as follows:
   - Avoid OS system calls 
   - Avoid third-party code whose worst-case execution time is unknown
   - Avoid memory allocation/deallocation. 
-  - Avoid I/O. Use lock-free queues as the intermediary to transfer data both ways from the task
+  - Avoid I/O. Use lock-free queues such as [`MPSCQueue`](../base/include/grape/mpscq.h) or
+    [`spmcq`](include/grape/realtime/spmcq.h) as the intermediary to transfer data both ways from
+    the task
   - Avoid algorithms > O(1) in complexity
   - Only use monotonic clock for timing
 - Implement task cleanup before exiting in `teardown()`

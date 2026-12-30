@@ -30,7 +30,6 @@
 #include "grape/camera/image_frame.h"
 #include "grape/conio/program_options.h"
 #include "grape/exception.h"
-#include "grape/fifo_buffer.h"
 #include "grape/ipc/config.h"
 #include "grape/ipc/entity_id.h"
 #include "grape/ipc/match.h"
@@ -42,6 +41,7 @@
 #include "grape/log/severity.h"
 #include "grape/log/sinks/console_sink.h"
 #include "grape/log/syslog.h"
+#include "grape/mpscq.h"
 #include "grape/utils/enums.h"
 #include "grape/utils/file_system.h"
 #include "grape/wall_clock.h"
@@ -68,8 +68,8 @@ private:
   void onDecompressedFrame(const ImageFrame& frame);
   void onPublisherMatch(const ipc::Match& match);
 
-  std::atomic_bool mark_fifo_for_deletion_ = false;
-  std::unique_ptr<FIFOBuffer> fifo_;
+  std::atomic_bool mark_queue_for_deletion_ = false;
+  std::unique_ptr<MPSCQueue> queue_;
   Display display_;
   Decompressor decompressor_;
   ipc::RawSubscriber subscriber_;
@@ -86,61 +86,61 @@ Subscriber::Subscriber(const std::string& topic)
 
 //-------------------------------------------------------------------------------------------------
 void Subscriber::onReceivedSample(const ipc::Sample& sample) {
-  if (mark_fifo_for_deletion_) {
-    // FIFO is in the process of being deleted. Drop incoming samples until it is reset
+  if (mark_queue_for_deletion_) {
+    // Queue is in the process of being deleted. Drop incoming samples until it is reset
     return;
   }
 
-  // create FIFO on first sample
+  // create queue on first sample
   static constexpr auto SAMPLE_SIZE_OFFSET = sizeof(std::size_t);
-  if (not fifo_) {
+  if (not queue_) {
     static constexpr auto NUM_SAMPLES = 10U;
     const auto max_sample_size = sample.data.size_bytes() * 2U;
-    const auto fifo_config = FIFOBuffer::Config{
+    const auto queue_config = MPSCQueue::Config{
       .frame_length = SAMPLE_SIZE_OFFSET + max_sample_size,
       .num_frames = NUM_SAMPLES,
     };
-    fifo_ = std::make_unique<FIFOBuffer>(fifo_config);
-    syslog::Note("FIFO created: {} samples, {} bytes per sample", fifo_config.num_frames,
-                 fifo_config.frame_length);
+    queue_ = std::make_unique<MPSCQueue>(queue_config);
+    syslog::Note("Queue created: {} samples, {} bytes per sample", queue_config.num_frames,
+                 queue_config.frame_length);
   }
 
   // define sample writer
-  auto is_fifo_frame_size_sufficient = true;
+  auto is_queue_frame_size_sufficient = true;
   const auto sample_writer = [&](std::span<std::byte> frame) {
     const auto sample_len = sample.data.size_bytes();
-    is_fifo_frame_size_sufficient = (frame.size_bytes() >= SAMPLE_SIZE_OFFSET + sample_len);
-    if (not is_fifo_frame_size_sufficient) {
+    is_queue_frame_size_sufficient = (frame.size_bytes() >= SAMPLE_SIZE_OFFSET + sample_len);
+    if (not is_queue_frame_size_sufficient) {
       return;
     }
     std::memcpy(frame.data(), &sample_len, SAMPLE_SIZE_OFFSET);
     std::memcpy(&frame.at(SAMPLE_SIZE_OFFSET), sample.data.data(), sample_len);
   };
 
-  // Copy sample into FIFO
-  const auto write_succeeded = fifo_->visitToWrite(sample_writer);
-  if (not is_fifo_frame_size_sufficient) {
-    syslog::Error("Frame dropped: FIFO frame size insufficient");
-    // Mark current FIFO as invalid. We can't reset and recreate FIFO here as the display thread
+  // Copy sample into queue
+  const auto write_succeeded = queue_->visitToWrite(sample_writer);
+  if (not is_queue_frame_size_sufficient) {
+    syslog::Error("Frame dropped: queue frame size insufficient");
+    // Mark current queue as invalid. We can't reset and recreate queue here as the display thread
     // concurrently accesses it. Mark it as invalid here, so both threads stop interacting with it
-    // until the FIFO is reset. In a subsequent call, this method will recreate the FIFO.
-    mark_fifo_for_deletion_ = true;
+    // until the queue is reset. In a subsequent call, this method will recreate the queue.
+    mark_queue_for_deletion_ = true;
     return;
   }
   if (not write_succeeded) {
-    syslog::Error("Frame dropped: FIFO full");
+    syslog::Error("Frame dropped: queue full");
     return;
   }
 }
 
 //-------------------------------------------------------------------------------------------------
 void Subscriber::update() {
-  if (mark_fifo_for_deletion_) {
-    fifo_.reset();
-    mark_fifo_for_deletion_ = false;
+  if (mark_queue_for_deletion_) {
+    queue_.reset();
+    mark_queue_for_deletion_ = false;
   }
 
-  if (not fifo_) {
+  if (not queue_) {
     return;
   }
 
@@ -162,7 +162,7 @@ void Subscriber::update() {
   };
 
   // process all pending frames
-  while (fifo_->visitToRead(frame_reader)) {
+  while (queue_->visitToRead(frame_reader)) {
   }
 }
 
