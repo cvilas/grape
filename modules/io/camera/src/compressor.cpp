@@ -10,6 +10,7 @@
 
 #include <lz4.h>
 
+#include "frame_check.h"
 #include "grape/camera/image_frame.h"
 #include "grape/log/syslog.h"
 
@@ -24,7 +25,11 @@ Compressor::Compressor(std::uint16_t speed, Callback&& cb)
 //-------------------------------------------------------------------------------------------------
 auto Compressor::compress(const ImageFrame& image) -> bool {
   static constexpr auto HDR_SIZE = sizeof(ImageFrame::Header);
-  const auto data_size = image.pixels.size_bytes();
+  const auto data_size = pixelBytes(image.header);
+  if ((not isValid(image)) or (data_size > LZ4_MAX_INPUT_SIZE)) [[unlikely]] {
+    syslog::Error("Invalid image");
+    return false;
+  }
 
   const auto max_compressed_data_size = LZ4_compressBound(static_cast<int>(data_size));
 

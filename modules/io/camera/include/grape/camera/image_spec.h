@@ -34,11 +34,11 @@ constexpr auto fourcc(char ca, char cb, char cc, char cd) -> std::uint32_t {
   // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
 }
 
-// Supported fixel formats
+// Common pixel formats
 constexpr auto PIXELFORMAT_NV12 = fourcc('N', 'V', '1', '2');
 constexpr auto PIXELFORMAT_YV12 = fourcc('Y', 'V', '1', '2');
 constexpr auto PIXELFORMAT_YUY2 = fourcc('Y', 'U', 'Y', '2');
 constexpr auto PIXELFORMAT_MJPG = fourcc('M', 'J', 'P', 'G');
-constexpr auto PIXELFORMAT_RGB24 = fourcc('R', 'G', '2', '4');
+constexpr auto PIXELFORMAT_RGB24 = std::uint32_t{ 0x17101803 };  // not a fourcc
 
 }  // namespace grape::camera

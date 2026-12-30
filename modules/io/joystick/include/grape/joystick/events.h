@@ -4,7 +4,9 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
+#include <string>
 #include <variant>
 
 #include "grape/joystick/controls.h"
@@ -15,13 +17,15 @@ namespace grape::joystick {
 struct ButtonEvent {
   WallClock::TimePoint timestamp;
   ControlId id{};
+  std::uint16_t code{};  //!< Code from linux/input-event-codes.h
   bool pressed{ false };
 };
 
 struct AxisEvent {
   WallClock::TimePoint timestamp;
   ControlId id{};
-  float value{ 0.F };  //!< Normalised value in range [-1, 1]
+  std::uint16_t code{};  //!< Code from linux/input-event-codes.h
+  float value{ 0.F };    //!< Normalised value in range [-1, 1]
 };
 
 struct ConnectionEvent {

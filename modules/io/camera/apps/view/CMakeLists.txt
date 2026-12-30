@@ -5,4 +5,4 @@
 define_module_app(
   NAME camera_view
   SOURCES view.cpp
-  PUBLIC_LINK_LIBS "grape::conio")
+  PUBLIC_LINK_LIBS "grape::conio;SDL3::SDL3")

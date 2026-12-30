@@ -3,7 +3,9 @@
 //=================================================================================================
 
 #include <atomic>
+#include <chrono>
 #include <csignal>
+#include <thread>
 
 #include "grape/camera/compressor.h"
 #include "grape/conio/program_options.h"
@@ -175,8 +177,10 @@ auto main(int argc, char* argv[]) -> int {
     const auto config = grape::rpi::camera::Publisher::Config::init(config_script.table());
 
     auto publisher = std::make_unique<grape::rpi::camera::Publisher>(config);
+    static constexpr auto FRAME_POLL_INTERVAL = std::chrono::milliseconds(1);
     while (not s_exit) {
       publisher->update();
+      std::this_thread::sleep_for(FRAME_POLL_INTERVAL);
     }
     publisher.reset();
     grape::syslog::Info("Quit!");

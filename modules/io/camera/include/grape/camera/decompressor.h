@@ -14,7 +14,7 @@
 namespace grape::camera {
 
 //=================================================================================================
-/// Decompress byte stream to image data
+/// Decompress byte stream to image data. Safe to use on corrupt or malicious data
 class Decompressor {
 public:
   using Callback = std::function<void(const ImageFrame&)>;
@@ -25,7 +25,7 @@ public:
 
   /// Decompress function
   /// @param bytes Source data to decompress
-  /// @return true on success
+  /// @return true on success, false if the data does not make up a complete image
   [[nodiscard]] auto decompress(std::span<const std::byte> bytes) -> bool;
 
 private:

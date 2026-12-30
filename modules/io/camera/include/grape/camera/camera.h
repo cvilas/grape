@@ -28,7 +28,8 @@ public:
   /// @param image_callback Callback to trigger on image capture
   Camera(const Config& config, Callback&& image_callback);
 
-  /// Acquire an image. Trigger callback (set in the constructor) when an image becomes available
+  /// Acquire the newest image, if available, and trigger callback (set in the constructor). Older
+  /// images that were not acquired in time are dropped
   void acquire();
 
   ~Camera();

@@ -7,8 +7,6 @@
 #include <array>
 #include <chrono>
 #include <format>
-#include <initializer_list>
-#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -19,6 +17,7 @@
 #include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_video.h>
 
+#include "frame_check.h"
 #include "grape/camera/image_frame.h"
 #include "grape/camera/image_spec.h"
 #include "grape/exception.h"
@@ -29,6 +28,7 @@ namespace grape::camera {
 
 //=================================================================================================
 struct Display::Impl {
+  ImageSpec image_spec{};
   std::unique_ptr<SDL_Window, void (*)(SDL_Window*)> window{ nullptr, SDL_DestroyWindow };
   std::unique_ptr<SDL_Renderer, void (*)(SDL_Renderer*)> renderer{ nullptr, SDL_DestroyRenderer };
   std::unique_ptr<SDL_Texture, void (*)(SDL_Texture*)> texture{ nullptr, SDL_DestroyTexture };
@@ -39,9 +39,6 @@ Display::Display() : impl_(std::make_unique<Impl>()) {
   static constexpr auto DEFAULT_WIDTH = 640;
   static constexpr auto DEFAULT_HEIGHT = 480;
 
-  SDL_Window* window = nullptr;
-  SDL_Renderer* renderer = nullptr;
-
   const auto num_supported_renderers = SDL_GetNumRenderDrivers();
   auto supported_renderers = std::vector<std::string_view>{};
   for (int i = 0; i < num_supported_renderers; ++i) {
@@ -49,30 +46,22 @@ Display::Display() : impl_(std::make_unique<Impl>()) {
   }
   syslog::Info("Supported renderers: {}", supported_renderers);
 
-  window = SDL_CreateWindow("Camera View", DEFAULT_WIDTH, DEFAULT_HEIGHT, SDL_WINDOW_RESIZABLE);
+  impl_->window.reset(
+      SDL_CreateWindow("Camera View", DEFAULT_WIDTH, DEFAULT_HEIGHT, SDL_WINDOW_RESIZABLE));
+  auto* window = impl_->window.get();
   if (window == nullptr) {
     panic(std::format("SDL_CreateWindow failed: {}", SDL_GetError()));
   }
 
   // Choose an available renderer in order of preferance, otherwise fallback to a default
-  static constexpr auto PREFERRED_RENDERERS = { "gpu", "opengl", "opengles2" };
-  for (const auto& renderer_name : PREFERRED_RENDERERS) {
-    renderer = SDL_CreateRenderer(window, renderer_name);
-    if (renderer != nullptr) {
-      break;
-    }
+  impl_->renderer.reset(SDL_CreateRenderer(window, "gpu,opengl,opengles2"));
+  if (impl_->renderer == nullptr) {
+    impl_->renderer.reset(SDL_CreateRenderer(window, nullptr));
   }
-  if (renderer == nullptr) {
-    renderer = SDL_CreateRenderer(window, nullptr);
-    if (renderer == nullptr) {
-      SDL_DestroyWindow(window);
-      panic(std::format("SDL_CreateRenderer failed: {}", SDL_GetError()));
-    }
+  if (impl_->renderer == nullptr) {
+    panic(std::format("SDL_CreateRenderer failed: {}", SDL_GetError()));
   }
-  syslog::Note("Using renderer: {}", SDL_GetRendererName(renderer));
-
-  impl_->window.reset(window);
-  impl_->renderer.reset(renderer);
+  syslog::Note("Using renderer: {}", SDL_GetRendererName(impl_->renderer.get()));
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -85,13 +74,17 @@ void Display::showTimestamp(bool en) {
 
 //-------------------------------------------------------------------------------------------------
 void Display::render(const ImageFrame& frame) {
+  if (not isValid(frame)) {
+    syslog::Warn("Invalid frame");
+    return;
+  }
+
   const auto& header = frame.header;
   auto* renderer = impl_->renderer.get();
 
   // initialise texture to render image into
-  static auto previous_image_header = ImageFrame::Header{};
-  if (previous_image_header.image_spec != header.image_spec) {
-    previous_image_header = header;
+  if (impl_->image_spec != header.image_spec) {
+    impl_->image_spec = header.image_spec;
     const auto fmt = static_cast<SDL_PixelFormat>(header.image_spec.pixel_format);
     const auto iw = static_cast<int>(header.image_spec.size.width);
     const auto ih = static_cast<int>(header.image_spec.size.height);
@@ -99,7 +92,6 @@ void Display::render(const ImageFrame& frame) {
     impl_->texture.reset(SDL_CreateTexture(renderer, fmt, SDL_TEXTUREACCESS_STREAMING, iw, ih));
     if (impl_->texture == nullptr) {
       syslog::Error("Failed to create texture: {}", SDL_GetError());
-      return;
     }
 
     // maintain aspect ratio as window size changes
@@ -109,15 +101,20 @@ void Display::render(const ImageFrame& frame) {
     }
   }
 
+  auto* texture = impl_->texture.get();
+  if (texture == nullptr) {
+    return;
+  }
+
   syslog::Debug("stride: {}, width: {}, height: {}", header.bytes_pitch,
                 header.image_spec.size.width, header.image_spec.size.height);
 
-  if (not SDL_RenderClear(renderer)) {
+  if (not SDL_SetRenderDrawColor(renderer, 0, 0, 0, SDL_ALPHA_OPAQUE) or
+      not SDL_RenderClear(renderer)) {
     syslog::Warn("Failed to clear screen: {}", SDL_GetError());
   }
 
   // render image into texture
-  auto* texture = impl_->texture.get();
   if (not SDL_UpdateTexture(texture, nullptr, frame.pixels.data(),
                             static_cast<int>(header.bytes_pitch))) {
     syslog::Warn("Failed to update texture: {}", SDL_GetError());

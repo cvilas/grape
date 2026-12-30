@@ -206,9 +206,11 @@ auto main(int argc, char* argv[]) -> int {
     auto publisher = std::make_unique<grape::camera::Publisher>(config);
 
     // Main event loop
+    static constexpr auto FRAME_POLL_INTERVAL_MS = 1;
     SDL_Event event;
     while (not s_exit) {
-      while (SDL_PollEvent(&event)) {
+      for (auto pending = SDL_WaitEventTimeout(&event, FRAME_POLL_INTERVAL_MS); pending;
+           pending = SDL_PollEvent(&event)) {
         if (event.type == SDL_EVENT_QUIT) {
           s_exit = true;
         }

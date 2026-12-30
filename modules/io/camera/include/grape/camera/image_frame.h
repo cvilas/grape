@@ -18,8 +18,8 @@ namespace grape::camera {
 /// Single image frame data
 struct ImageFrame {
   struct Header {
-    WallClock::TimePoint timestamp;  //!< Acquistion timestamp
-    std::uint32_t bytes_pitch{};     //!< Bytes per row of pixels
+    WallClock::TimePoint timestamp;  //!< Capture timestamp
+    std::uint32_t bytes_pitch{};     //!< Bytes per row of pixels, or total bytes if MJPG
     ImageSpec image_spec{};          //!< image data specification
   };
   Header header;

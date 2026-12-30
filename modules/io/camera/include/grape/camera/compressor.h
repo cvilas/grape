@@ -31,7 +31,7 @@ public:
 
   /// Compress an image and trigger callback when done
   /// @param image Source image to compress
-  /// @return true on success
+  /// @return true on success, false if the image is invalid or too large
   [[nodiscard]] auto compress(const ImageFrame& image) -> bool;
 
 private:

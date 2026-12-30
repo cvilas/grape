@@ -16,6 +16,7 @@
 
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_events.h>
+#include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_main.h>
 #include <SDL3/SDL_scancode.h>
@@ -140,6 +141,9 @@ void setupLogging() {
 auto SDL_AppInit(void** appstate, int argc, char* argv[]) -> SDL_AppResult {
   try {
     setupLogging();
+
+    // Limit how often we check for frames
+    SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "1000");
 
     if (not SDL_Init(SDL_INIT_VIDEO | SDL_INIT_CAMERA)) {
       grape::syslog::Critical("SDL_Init failed: {}", SDL_GetError());
