@@ -2,7 +2,6 @@
 // Copyright (C) 2018 GRAPE Contributors
 //=================================================================================================
 
-#include <array>
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
@@ -25,7 +24,7 @@
 //=================================================================================================
 /// Utility to run any application with a user specified priority and CPU affinity
 /// usage:
-/// grape_run_rt --priority=<prio> --cpus=<list,of,cpus> --app=<appln> <appln options>
+/// grape_run_rt --priority=<prio> --cpus=<list,of,cpus> -- <appln> <appln options>
 ///
 auto main(int argc, char* argv[]) -> int {
   try {
@@ -35,8 +34,13 @@ auto main(int argc, char* argv[]) -> int {
         grape::conio::ProgramDescription("Application runner")
             .declareOption<int>("priority", "Application runtime priority", DEFAULT_RT_PRIORITY)
             .declareOption<std::vector<unsigned int>>("cpus", "CPU core to run on", DEFAULT_CPUS)
-            .declareOption<std::string>("app", "Application to run, with it's options")
-            .parse(argc, const_cast<const char**>(argv));
+            .parse(argc, argv);
+    const auto app_args = args.rest().subspan(1);  // after '--'
+    if (app_args.empty()) {
+      std::println("No application specified. Usage: {} [options] -- <app> <app options>",
+                   args.rest().front());
+      return EXIT_FAILURE;
+    }
     const auto cpus = args.get<std::vector<unsigned int>>("cpus");
     const auto priority = static_cast<std::uint8_t>(args.get<int>("priority"));
 
@@ -64,11 +68,11 @@ auto main(int argc, char* argv[]) -> int {
     }
 
     // run the application
-    const auto app = args.get<std::string>("app");
-    std::println("Executing application: {}", app);
-    auto app_argv = std::array<const char*, 4>{ "/bin/sh", "-c", app.c_str(), nullptr };
+    auto app_argv = std::vector<const char*>(app_args.begin(), app_args.end());
+    app_argv.push_back(nullptr);
+    std::println("Executing application: {}", app_argv.front());
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-    execvp(app_argv.at(0), const_cast<char* const*>(app_argv.data()));
+    execvp(app_argv.front(), const_cast<char* const*>(app_argv.data()));
 
     // If execvp returns, it means there was an error
     std::println("Application failed: {}", std::strerror(errno));  // NOLINT(concurrency-mt-unsafe)

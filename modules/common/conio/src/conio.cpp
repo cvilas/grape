@@ -36,9 +36,9 @@ auto getch() -> int {
   // disable buffered io
   const auto flags_to_disable = static_cast<tcflag_t>(ICANON | ECHO);
   newt.c_lflag &= ~flags_to_disable;
-  tcsetattr(STDERR_FILENO, TCSANOW, &newt);  // new settings set
+  tcsetattr(STDIN_FILENO, TCSANOW, &newt);  // new settings set
   const int ch = getchar();
-  tcsetattr(STDERR_FILENO, TCSANOW, &oldt);  // terminal settings restored
+  tcsetattr(STDIN_FILENO, TCSANOW, &oldt);  // terminal settings restored
   return ch;
 }
 
