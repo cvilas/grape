@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.4.1](https://github.com/cvilas/grape/compare/v1.4.0...v1.4.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **camera:** makes signal handlers safe in camera apps ([bacbe73](https://github.com/cvilas/grape/commit/bacbe733225710fc43eaeeacab0674b7ce259328))
+* **external:** builds SDL from main to fix PipeWire camera capture ([3246913](https://github.com/cvilas/grape/commit/324691355e63df192589a54d503573c02dd5bb7b))
+* **ipc:** corrects callback lifetime and simplifies the module ([4b39918](https://github.com/cvilas/grape/commit/4b39918751fe5adef029b1acd4967a25ccf33c8b))
+
 ## [1.4.0](https://github.com/cvilas/grape/compare/v1.3.0...v1.4.0) (2026-12-31)
 
 
