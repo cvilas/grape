@@ -26,7 +26,7 @@ public:
   /// @param match_cb Match callback, triggered on matched/unmatched with a remote subscriber
   explicit RawPublisher(const Topic& topic, MatchCallback&& match_cb = nullptr);
 
-  /// Publish data on topic specified at construction
+  /// Publish data on topic specified at construction. Not thread-safe: use a publisher per thread.
   /// @return nothing on success, error on failure
   [[nodiscard]] auto publish(std::span<const std::byte> bytes) const -> std::expected<void, Error>;
 

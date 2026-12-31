@@ -3,7 +3,7 @@
 # =================================================================================================
 
 import time
-from grape_ipc_py import init, Config, RawPublisher, ok
+from grape_ipc_py import init, Config, RawPublisher, Topic, ok
 
 
 def to_bytes(msg: str) -> bytes:

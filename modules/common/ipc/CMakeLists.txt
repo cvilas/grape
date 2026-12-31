@@ -24,14 +24,14 @@ set(HEADERS
     include/grape/ipc/publisher.h
     include/grape/ipc/subscriber.h)
 
-set(SOURCES src/default_config.h src/discovery.cpp src/session.cpp src/raw_publisher.cpp
+set(SOURCES src/ecal_adapters.h src/discovery.cpp src/session.cpp src/raw_publisher.cpp
             src/raw_subscriber.cpp)
 
 # library target
 define_module_library(
   NAME ipc
-  PUBLIC_LINK_LIBS "grape::base;grape::utils;grape::serdes;eCAL::core"
-  PRIVATE_LINK_LIBS ""
+  PUBLIC_LINK_LIBS "grape::base;grape::utils;grape::serdes"
+  PRIVATE_LINK_LIBS "eCAL::core"
   SOURCES ${SOURCES}
   PUBLIC_HEADERS ${HEADERS}
   PRIVATE_INCLUDE_PATHS ""

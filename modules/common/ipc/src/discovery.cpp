@@ -11,39 +11,32 @@
 #include <ecal/registration.h>
 #include <ecal/types.h>
 
-namespace {
-//-------------------------------------------------------------------------------------------------
-auto toEndpointInfo(const eCAL::STopicId& id, const eCAL::SDataTypeInformation& type_info)
-    -> grape::ipc::EndpointInfo {
-  return {
-    .entity_id = { .host = id.topic_id.host_name, .id = id.topic_id.entity_id },
-    .type_name = type_info.name,
-    .encoding = type_info.encoding,
-  };
-}
-}  // namespace
-
 namespace grape::ipc {
 
 //-------------------------------------------------------------------------------------------------
 auto discover() -> std::unordered_map<TopicName, Endpoints> {
+  using namespace eCAL::Registration;
   auto topics = std::unordered_map<TopicName, Endpoints>{};
 
-  auto pub_ids = std::set<eCAL::STopicId>{};
-  std::ignore = eCAL::Registration::GetPublisherIDs(pub_ids);
-  for (const auto& id : pub_ids) {
-    auto type_info = eCAL::SDataTypeInformation{};
-    std::ignore = eCAL::Registration::GetPublisherInfo(id, type_info);
-    topics[id.topic_name].publishers.push_back(toEndpointInfo(id, type_info));
-  }
+  const auto collect = [&topics](auto get_ids, auto get_info, auto Endpoints::* endpoints) {
+    // NOLINTBEGIN(misc-const-correctness): set by get_ids and get_info
+    auto ids = std::set<eCAL::STopicId>{};
+    std::ignore = get_ids(ids);
+    for (const auto& id : ids) {
+      auto type_info = eCAL::SDataTypeInformation{};
+      std::ignore = get_info(id, type_info);
+      // NOLINTEND(misc-const-correctness)
+      (topics[id.topic_name].*endpoints)
+          .push_back({
+              .entity_id = { .host = id.topic_id.host_name, .id = id.topic_id.entity_id },
+              .type_name = type_info.name,
+              .encoding = type_info.encoding,
+          });
+    }
+  };
 
-  auto sub_ids = std::set<eCAL::STopicId>{};
-  std::ignore = eCAL::Registration::GetSubscriberIDs(sub_ids);
-  for (const auto& id : sub_ids) {
-    auto type_info = eCAL::SDataTypeInformation{};
-    std::ignore = eCAL::Registration::GetSubscriberInfo(id, type_info);
-    topics[id.topic_name].subscribers.push_back(toEndpointInfo(id, type_info));
-  }
+  collect(GetPublisherIDs, GetPublisherInfo, &Endpoints::publishers);
+  collect(GetSubscriberIDs, GetSubscriberInfo, &Endpoints::subscribers);
   return topics;
 }
 

@@ -44,7 +44,7 @@ add_test(NAME ${CMAKE_PROJECT_NAME}_${MODULE_NAME}_py_test
          COMMAND ${CMAKE_CURRENT_BINARY_DIR}/run_py_test.sh)
 set_tests_properties(
   ${CMAKE_PROJECT_NAME}_${MODULE_NAME}_py_test
-  PROPERTIES DEPENDS grape_ipc_py ${CMAKE_CURRENT_BINARY_DIR}/host_raw_pub_sub_test.py
+  PROPERTIES DEPENDS grape_ipc_py ${CMAKE_CURRENT_BINARY_DIR}/bindings_test.py
              ${CMAKE_CURRENT_BINARY_DIR}/run_py_test.sh)
 if(ENABLE_TSAN)
   set_tests_properties(

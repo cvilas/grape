@@ -36,7 +36,8 @@ struct Sample {
 };
 
 //=================================================================================================
-/// Subscribers receive topic data.
+/// Subscribers receive topic data. Callbacks run on background threads
+///
 class RawSubscriber {
 public:
   /// Function signature for callback on received data
