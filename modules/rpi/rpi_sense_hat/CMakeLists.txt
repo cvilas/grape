@@ -4,7 +4,7 @@
 
 declare_module(
   NAME rpi_sense_hat
-  DEPENDS_ON_MODULES "realtime"
+  DEPENDS_ON_MODULES "base;realtime"
   DEPENDS_ON_EXTERNAL_PROJECTS "")
 
 if(NOT ${CMAKE_SYSTEM_NAME} STREQUAL "Linux")
@@ -25,12 +25,13 @@ set(SOURCES
     src/hts221.h
     src/lps25h.h
     src/lsm9ds1.h
-    src/utils.h
+    src/device.h
+    src/device.cpp
     src/inertial_sensor.cpp)
 
 define_module_library(
   NAME rpi_sense_hat
-  PUBLIC_LINK_LIBS "grape::base;grape::realtime"
+  PUBLIC_LINK_LIBS "grape::base"
   PRIVATE_LINK_LIBS ""
   SOURCES ${SOURCES}
   PUBLIC_HEADERS ${HEADERS}
@@ -38,3 +39,4 @@ define_module_library(
   SYSTEM_PRIVATE_INCLUDE_PATHS "")
 
 add_subdirectory(examples)
+add_subdirectory(tests)

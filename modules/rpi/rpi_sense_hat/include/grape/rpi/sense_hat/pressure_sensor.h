@@ -6,9 +6,9 @@
 
 #include <expected>
 #include <filesystem>
-#include <memory>
 
 #include "grape/error.h"
+#include "grape/rpi/sense_hat/i2c_bus.h"
 #include "grape/wall_clock.h"
 
 namespace grape::rpi::sense_hat {
@@ -38,8 +38,7 @@ public:
   auto operator=(PressureSensor&&) = delete;
 
 private:
-  struct Impl;
-  std::unique_ptr<Impl> impl_;
+  I2CBus bus_;
 };
 
 }  // namespace grape::rpi::sense_hat

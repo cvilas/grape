@@ -52,6 +52,7 @@ FIFO modes               | Bypass, FIFO, Continuous, Continuous-to-FIFO
 FIFO threshold interrupt | Yes (INT1/INT2 configurable) 
 Interface                | I2C (on Sense HAT, **not** SPI) 
 
+- With accel and gyro at the same ODR, a single 12-byte read from `OUT_X_G` returns both (datasheet section 3.3). The driver relies on this
 - The magnetometer is a separate device from accel/gyro, has no FIFO and has a much slower sampling rate
 - The IMU is hard wired as an i2c device (via `/dev/i2c-1`). We will poll to read; the complexity of setting up DMA is not worth it. DMA may be a better approach for industrial equivalent (ISM series) at can be sampled at up to 6kHz. In this case, it would be better to rely on IIO or SPI (and spidev) for setting up DMA easily.  
 
