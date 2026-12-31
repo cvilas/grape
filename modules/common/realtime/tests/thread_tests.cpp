@@ -59,7 +59,7 @@ TEST_CASE("Thread invokes teardown exactly once after processing ends", "[Thread
   auto teardown_count = std::atomic_int{ 0 };
   auto config = grape::realtime::Thread::Config{};
   config.setup = [] { return true; };
-  config.process = [&process_started, ends_by_throwing] -> bool {
+  config.process = [&] -> bool {
     process_started.store(true, std::memory_order_release);
     if (ends_by_throwing) {
       throw std::runtime_error{ "process failed" };
