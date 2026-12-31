@@ -38,6 +38,7 @@ Modules can be fully self-contained, or depend on other modules or external proj
   - Declare dependencies to other modules by modifying `declare_module()`
   - Add example programs in `examples` sub-directory with `define_module_example()`
   - Add Google Benchmark programs with `define_module_bench()`
+    - Compare the one named `bench` with another commit using `gbs/tools/compare_bench.sh <module> [<commit>]`
   - Add test programs in `tests` sub-directory with `define_module_test()`
   - Add executables in `apps` sub-directory with `define_module_app()`
     - To grant an executable file capabilities, set its `INSTALL_FILE_CAPABILITIES` property, eg:
