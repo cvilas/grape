@@ -63,7 +63,7 @@ ImplotExample::ImplotExample() {
     std::println("Error: ImGui::CreateContext");
   }
   ImGuiIO& io = ImGui::GetIO();
-  io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;  // NOLINT(hicpp-signed-bitwise)
+  io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;  // NOLINT(bugprone-signed-bitwise)
 
   ImGui::StyleColorsDark();
 
@@ -188,10 +188,8 @@ void ImplotExample::demoRealtimePlot() {
     const ImPlotSpec y_spec(ImPlotProp_Offset, mybf.offset(), ImPlotProp_Stride, 2 * sizeof(float));
     const auto& mx = mxbf.data();
     const auto& my = mybf.data();
-    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
-    ImPlot::PlotLine("Mouse X", &mx[0].x, &mx[0].y, mx.size(), x_spec);
-    ImPlot::PlotLine("Mouse Y", &my[0].x, &my[0].y, my.size(), y_spec);
-    // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+    ImPlot::PlotLine("Mouse X", &mx.front().x, &mx.front().y, mx.size(), x_spec);
+    ImPlot::PlotLine("Mouse Y", &my.front().x, &my.front().y, my.size(), y_spec);
     ImPlot::EndPlot();
   }
   ImGui::Text("FPS: %.1f", static_cast<double>(io.Framerate));

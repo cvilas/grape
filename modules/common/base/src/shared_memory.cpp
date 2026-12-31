@@ -211,8 +211,7 @@ auto SharedMemory::map(Access access) -> std::expected<void, Error> {
   if (shm_area == MAP_FAILED) {
     return std::unexpected(systemError("(mmap) "));
   }
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  data_ = std::span<std::byte>{ reinterpret_cast<std::byte*>(shm_area), size };
+  data_ = std::span{ static_cast<std::byte*>(shm_area), size };
   return {};
 }
 

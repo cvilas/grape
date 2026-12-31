@@ -349,21 +349,20 @@ public:
     const auto size = (::fstat(fd, &info) == 0) ? static_cast<std::size_t>(info.st_size) : 0UZ;
     void* addr = (size > 0) ? ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0) : nullptr;
     ::close(fd);
-    if (addr == MAP_FAILED) {  // NOLINT(cppcoreguidelines-pro-type-cstyle-cast)
+    if (addr == MAP_FAILED) {
       return std::unexpected(std::format("Unable to read '{}'", path.string()));
     }
     auto file = MappedFile{};
     if (addr != nullptr) {
       ::madvise(addr, size, MADV_SEQUENTIAL);
-      file.mapping_ = { static_cast<const std::byte*>(addr), size };
+      file.mapping_ = { static_cast<std::byte*>(addr), size };
     }
     return file;
   }
 
   ~MappedFile() {
     if (not mapping_.empty()) {
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-      ::munmap(const_cast<std::byte*>(mapping_.data()), mapping_.size());
+      ::munmap(mapping_.data(), mapping_.size());
     }
   }
   MappedFile(MappedFile&& other) noexcept : mapping_(std::exchange(other.mapping_, {})) {
@@ -378,7 +377,7 @@ public:
 
 private:
   MappedFile() = default;
-  std::span<const std::byte> mapping_;
+  std::span<std::byte> mapping_;
 };
 
 constexpr auto PLY_POSITION_ATTRIBUTES = std::array<std::string_view, 3>{ "x", "y", "z" };
@@ -504,7 +503,8 @@ auto decodePlyVertices(std::span<const std::byte> data, std::size_t offset,
         splats.push_back(gaussianSplat(position, rowOf(gaussians, row)));
         continue;
       }
-      auto color = Rgba{ .r = 255, .g = 255, .b = 255, .a = 255 };  // NOLINT
+      static constexpr auto WHITE = Rgba{ .r = 255, .g = 255, .b = 255, .a = 255 };
+      auto color = WHITE;
       if (has_color) {
         const auto rgb = rowOf(colors, row);
         color.r = colorChannel(rgb.at(0), color_props->at(0).type);

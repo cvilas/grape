@@ -19,11 +19,10 @@ auto kbhit() -> bool {
   fd_set fds{};
   tv.tv_sec = 0;
   tv.tv_usec = 0;
-  // NOLINTNEXTLINE(hicpp-no-assembler,readability-isolate-declaration,cppcoreguidelines-pro-bounds-constant-array-index)
   FD_ZERO(&fds);
-  FD_SET(STDIN_FILENO, &fds);  // NOLINT(hicpp-signed-bitwise)
+  FD_SET(STDIN_FILENO, &fds);
   select(STDIN_FILENO + 1, &fds, nullptr, nullptr, &tv);
-  return FD_ISSET(STDIN_FILENO, &fds);  // NOLINT(hicpp-signed-bitwise)
+  return FD_ISSET(STDIN_FILENO, &fds);
 }
 
 //-------------------------------------------------------------------------------------------------

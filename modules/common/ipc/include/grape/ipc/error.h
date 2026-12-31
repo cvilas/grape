@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 #include "grape/utils/enums.h"
 
 namespace grape::ipc {

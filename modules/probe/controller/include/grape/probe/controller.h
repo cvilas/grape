@@ -175,9 +175,7 @@ auto Controller::qset(std::string_view name, const T& value) -> Error {
 //-------------------------------------------------------------------------------------------------
 template <NumericType T>
 auto Controller::qset(std::string_view name, std::span<const T> value) -> Error {
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  const auto* const data_ptr = reinterpret_cast<const std::byte*>(value.data());
-  return qset(name, { data_ptr, value.size_bytes() });
+  return qset(name, std::as_bytes(value));
 }
 
 //-------------------------------------------------------------------------------------------------

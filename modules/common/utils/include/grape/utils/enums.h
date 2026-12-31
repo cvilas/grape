@@ -80,7 +80,6 @@ constexpr auto cast(std::string_view str_name) -> std::optional<Enum> {
   for (const auto& name : NAMES_LIST<Enum>) {
     // values in the range that are not enumerators have empty names
     if (name == str_name and not name.empty()) {
-      // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
       return static_cast<Enum>(value);
     }
     ++value;

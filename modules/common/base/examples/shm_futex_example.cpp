@@ -96,7 +96,7 @@ auto initShm(Shm::Access access) -> std::optional<Shm> {
 }
 
 //-------------------------------------------------------------------------------------------------
-std::atomic_bool s_exit = false;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+std::atomic_bool s_exit = false;
 void onSignal(int /*signum*/) {
   s_exit = true;
 }

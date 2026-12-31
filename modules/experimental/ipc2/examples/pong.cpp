@@ -30,7 +30,7 @@
 namespace {
 
 //-------------------------------------------------------------------------------------------------
-std::atomic_flag s_exit = false;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+std::atomic_flag s_exit = false;
 
 void onSignal(int /*signum*/) {
   s_exit.test_and_set();

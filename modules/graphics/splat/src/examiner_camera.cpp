@@ -18,6 +18,13 @@ constexpr auto PARALLEL_TOLERANCE = 1e-6F;
 constexpr auto HALF = 0.5F;
 
 //-------------------------------------------------------------------------------------------------
+/// @return World X axis, or Y if the unit vector dir is nearly parallel to X
+auto axisAcross(const Vec3& dir) -> Vec3 {
+  static constexpr auto NEARLY_PARALLEL = 0.9F;
+  return (std::abs(dir(0)) < NEARLY_PARALLEL) ? Vec3{ 1.F, 0.F, 0.F } : Vec3{ 0.F, 1.F, 0.F };
+}
+
+//-------------------------------------------------------------------------------------------------
 /// @return Camera-to-world rotation for a camera whose +Z axis points along `back`, with +Y axis
 /// as close as possible to `up_hint`
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
@@ -26,9 +33,7 @@ auto lookRotation(const Vec3& back, const Vec3& up_hint) -> Quat {
   auto right = cross(up_hint, bz);
   if (norm(right) < PARALLEL_TOLERANCE) {
     // up_hint is parallel to the viewing direction; choose any perpendicular
-    right =
-        cross((std::abs(bz(0)) < 0.9F) ? Vec3{ 1.F, 0.F, 0.F } : Vec3{ 0.F, 1.F, 0.F },  // NOLINT
-              bz);
+    right = cross(axisAcross(bz), bz);
   }
   const auto bx = grape::splat::normalize(right);
   const auto by = cross(bz, bx);
@@ -68,9 +73,7 @@ ExaminerCamera::ExaminerCamera(float fov_y) : fov_y_(fov_y) {
 void ExaminerCamera::viewAll(const Vec3& center, float radius, const Vec3& up_hint) {
   const auto up = grape::splat::normalize(up_hint);
   // Prefer world +X as screen-right; the camera then looks perpendicular to it
-  const auto right_hint =
-      (std::abs(up(0)) < 0.9F) ? Vec3{ 1.F, 0.F, 0.F } : Vec3{ 0.F, 1.F, 0.F };  // NOLINT
-  orientation_ = lookRotation(cross(right_hint, up), up);
+  orientation_ = lookRotation(cross(axisAcross(up), up), up);
   focal_point_ = center;
   const auto safe_radius = std::max(radius, MIN_DISTANCE);
   distance_ = safe_radius / std::sin(HALF * fov_y_);
@@ -157,7 +160,7 @@ auto ExaminerCamera::viewMatrix() const -> Mat4 {
     }
     const auto axis =
         Vec3{ world_to_camera(row, 0), world_to_camera(row, 1), world_to_camera(row, 2) };
-    view.m.at(12 + row) = -dot(axis, pos);  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    view.m.at((3UZ * 4) + row) = -dot(axis, pos);
   }
   return view;
 }

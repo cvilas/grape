@@ -6,6 +6,7 @@
 
 #include <algorithm>     // for __copy, copy
 #include <cstdio>        // for fputs, stderr
+#include <cstring>       // for memcpy
 #include <format>        // for format
 #include <limits>        // for numeric_limits
 #include <mutex>         // for unique_lock
@@ -37,32 +38,39 @@ namespace grape::probe::detail {
 namespace {
 
 //-------------------------------------------------------------------------------------------------
+// Values are packed in a frame without padding, and may therefore be unaligned
+template <grape::probe::NumericType T>
+auto readAs(const std::byte* bytes) -> double {
+  auto value = T{};
+  std::memcpy(&value, bytes, sizeof(T));
+  return static_cast<double>(value);
+}
+
+//-------------------------------------------------------------------------------------------------
 auto convert(grape::probe::TypeId tid, const std::byte* bytes) -> double {
-  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
   using TID = grape::probe::TypeId;
   switch (tid) {
     case TID::Int8:
-      return static_cast<double>(*reinterpret_cast<const std::int8_t*>(bytes));
+      return readAs<std::int8_t>(bytes);
     case TID::Uint8:
-      return static_cast<double>(*reinterpret_cast<const std::uint8_t*>(bytes));
+      return readAs<std::uint8_t>(bytes);
     case TID::Int16:
-      return static_cast<double>(*reinterpret_cast<const std::int16_t*>(bytes));
+      return readAs<std::int16_t>(bytes);
     case TID::Uint16:
-      return static_cast<double>(*reinterpret_cast<const std::uint16_t*>(bytes));
+      return readAs<std::uint16_t>(bytes);
     case TID::Int32:
-      return static_cast<double>(*reinterpret_cast<const std::int32_t*>(bytes));
+      return readAs<std::int32_t>(bytes);
     case TID::Uint32:
-      return static_cast<double>(*reinterpret_cast<const std::uint32_t*>(bytes));
+      return readAs<std::uint32_t>(bytes);
     case TID::Int64:
-      return static_cast<double>(*reinterpret_cast<const std::int64_t*>(bytes));
+      return readAs<std::int64_t>(bytes);
     case TID::Uint64:
-      return static_cast<double>(*reinterpret_cast<const std::uint64_t*>(bytes));
+      return readAs<std::uint64_t>(bytes);
     case TID::Float32:
-      return static_cast<double>(*reinterpret_cast<const float*>(bytes));
+      return readAs<float>(bytes);
     case TID::Float64:
-      return static_cast<double>(*reinterpret_cast<const double*>(bytes));
+      return readAs<double>(bytes);
   }
-  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
   std::unreachable();
 }
 
@@ -266,8 +274,7 @@ namespace {
 
 //-------------------------------------------------------------------------------------------------
 auto signalDataGetter(int idx, void* buf) -> ImPlotPoint {
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  const auto* const buffer = reinterpret_cast<ScrollingBuffer*>(buf);
+  const auto* const buffer = static_cast<ScrollingBuffer*>(buf);
   if (buffer == nullptr) {
     return {};
   }

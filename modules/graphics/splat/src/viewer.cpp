@@ -185,7 +185,6 @@ auto Viewer::Impl::windowSize() const -> std::pair<float, float> {
 }
 
 //-------------------------------------------------------------------------------------------------
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 auto Viewer::Impl::toNormalised(float px, float py) const -> std::pair<float, float> {
   const auto [width, height] = windowSize();
   const auto half_width = width / 2.F;
@@ -197,7 +196,6 @@ auto Viewer::Impl::toNormalised(float px, float py) const -> std::pair<float, fl
 /// Find the scene point under a pixel, for 'seek'. There is no surface to intersect, so this picks
 /// the nearest reasonably opaque splat whose projected centre lies within its own size (or a few
 /// pixels) of the pointer. A brute force scan is fast enough for a one-off click.
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 auto Viewer::Impl::pick(float px, float py) const -> std::optional<Vec3> {
   const auto [width, height] = windowSize();
   const auto view = camera.viewMatrix();

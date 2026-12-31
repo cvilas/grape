@@ -14,8 +14,6 @@
 
 namespace {
 
-// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
-
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Frames are read in FIFO order and intact across laps of the queue", "[MPSCQueue]") {
   constexpr grape::MPSCQueue::Config CONFIG{ .frame_length = 64U, .num_frames = 3U };
@@ -123,7 +121,5 @@ TEST_CASE("Concurrent producers and consumer preserve every frame", "[MPSCQueue]
   REQUIRE(queue.count() == 0);
   REQUIRE(std::ranges::all_of(seen, [](const bool value) { return value; }));
 }
-
-// NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
 
 }  // namespace

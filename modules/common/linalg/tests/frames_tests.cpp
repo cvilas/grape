@@ -250,8 +250,7 @@ TEST_CASE("Transform maps a batch of positions as it maps each one", "[linalg]")
   auto mapped = std::array<Position<World, Landmark>, points.size()>{};
   pose.map(std::span{ points }, std::span{ mapped });
   for (std::size_t i = 0UZ; i < points.size(); ++i) {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,cppcoreguidelines-pro-bounds-constant-array-index)
-    REQUIRE((pose * points[i]).coordinates() == mapped[i].coordinates());
+    REQUIRE((pose * points.at(i)).coordinates() == mapped.at(i).coordinates());
   }
 
   // a transform within one frame can map in place
@@ -261,8 +260,7 @@ TEST_CASE("Transform maps a batch of positions as it maps each one", "[linalg]")
   auto in_place = mapped;
   shift.map(std::span<const Position<World, Landmark>>{ in_place }, std::span{ in_place });
   for (std::size_t i = 0UZ; i < mapped.size(); ++i) {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,cppcoreguidelines-pro-bounds-constant-array-index)
-    REQUIRE((shift * mapped[i]).coordinates() == in_place[i].coordinates());
+    REQUIRE((shift * mapped.at(i)).coordinates() == in_place.at(i).coordinates());
   }
 
   // sizes are checked at run time when either span is dynamic
