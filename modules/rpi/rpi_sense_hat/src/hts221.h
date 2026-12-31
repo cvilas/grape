@@ -4,43 +4,88 @@
 
 #pragma once
 
-#include "grape/rpi/sense_hat/i2c_bus.h"
+#include <algorithm>
+#include <type_traits>
 
-namespace grape::rpi::sense_hat::hts221 {
+#include "device.h"
 
 //=================================================================================================
-/// HTS221 register map and constants
+/// HTS221 registers and conversions (from ST DocID026333)
+namespace grape::rpi::sense_hat::hts221 {
 
-/// I2C address (SDO/SA0 tied to Vdd on Sense HAT v2)
-static constexpr DevAddr ADDR = DevAddr{ 0x5F };
+static constexpr auto ADDR = DevAddr{ 0x5F };
+static constexpr std::uint8_t ID = 0xBC;
 
-/// WHO_AM_I expected value
-static constexpr std::uint8_t WHO_AM_I_VAL = 0xBC;
+static constexpr auto CTRL_REG1 = RegAddr{ 0x20 };
+static constexpr auto DATA_OUT = RegAddr{ 0x28U | AUTO_INC };
+static constexpr auto CALIBRATION = RegAddr{ 0x30U | AUTO_INC };
 
-/// Registers
-static constexpr RegAddr WHO_AM_I = RegAddr{ 0x0F };
-static constexpr RegAddr CTRL_REG1 = RegAddr{ 0x20 };   //!< PD, BDU, ODR
-static constexpr RegAddr STATUS_REG = RegAddr{ 0x27 };  //!< H_DA, T_DA
-static constexpr RegAddr HUM_OUT_L = RegAddr{ 0x28 };   //!< Humidity LSB (burst start)
-static constexpr RegAddr TEMP_OUT_L = RegAddr{ 0x2A };  //!< Temperature LSB (burst start)
-
-/// Calibration register block: burst-read 16 bytes from CALIB_START to get all coefficients
-/// Layout: [0]=H0_rH_x2 [1]=H1_rH_x2 [2]=T0_degC_x8 [3]=T1_degC_x8 [4]=rsvd
-///         [5]=T1_T0_MSBs [6..7]=H0_T0_OUT [8..9]=rsvd [10..11]=H1_T0_OUT
-///         [12..13]=T0_OUT [14..15]=T1_OUT
-static constexpr RegAddr CALIB_START = RegAddr{ 0x30 };
-static constexpr std::size_t CALIB_LEN = 16U;
-
-/// CTRL_REG1 bits: PD=1 (power on), BDU=1, ODR=11 (12.5 Hz continuous)
-static constexpr std::uint8_t CFG_12HZ = 0x87;
-/// CTRL_REG1 bits: PD=0 (power down)
+/// CTRL_REG1 values
 static constexpr std::uint8_t POWER_DOWN = 0x00;
+static constexpr std::uint8_t CFG_12HZ = 0x87;  //!< Power on, block data update, 12.5 Hz
 
-/// STATUS_REG bits
-static constexpr std::uint8_t H_DA = 0x02;  //!< Humidity data available
-static constexpr std::uint8_t T_DA = 0x01;  //!< Temperature data available
+/// Layout of registers from DATA_OUT
+struct RawData {
+  std::int16_t humidity;
+  std::int16_t temperature;
+};
 
-/// Auto-increment bit for burst reads (STMicro convention)
-static constexpr std::uint8_t MULTI_BYTE = 0x80;
+/// Layout of registers from CALIBRATION
+struct RawCalibration {
+  std::uint8_t h0_rh_x2;
+  std::uint8_t h1_rh_x2;
+  std::uint8_t t0_degc_x8;
+  std::uint8_t t1_degc_x8;
+  std::uint8_t reserved0;
+  std::uint8_t t1_t0_msb;  //!< Bits [3:2] and [1:0] are the upper bits of t1_degc_x8 and t0_degc_x8
+  std::int16_t h0_t0_out;
+  std::int16_t reserved1;
+  std::int16_t h1_t0_out;
+  std::int16_t t0_out;
+  std::int16_t t1_out;
+};
+static_assert(std::has_unique_object_representations_v<RawCalibration>, "Must not have padding");
+
+/// Line through two calibration points (ST Technical Note TN1218)
+class Line {
+public:
+  constexpr Line(std::int16_t x0, float y0, std::int16_t x1, float y1)
+    : slope_((y1 - y0) / static_cast<float>(x1 - x0))
+    , offset_(y0 - (slope_ * static_cast<float>(x0))) {
+  }
+  [[nodiscard]] constexpr auto operator()(std::int16_t raw) const -> float {
+    return offset_ + (slope_ * static_cast<float>(raw));
+  }
+
+private:
+  float slope_;
+  float offset_;
+};
+
+/// Converts raw data to physical units
+class Calibration {
+public:
+  // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
+  constexpr explicit Calibration(const RawCalibration& raw)
+    : humidity_(raw.h0_t0_out, static_cast<float>(raw.h0_rh_x2) / 2.F,  //
+                raw.h1_t0_out, static_cast<float>(raw.h1_rh_x2) / 2.F)
+    , temperature_(
+          raw.t0_out, static_cast<float>(raw.t0_degc_x8 | ((raw.t1_t0_msb & 0x03U) << 8U)) / 8.F,
+          raw.t1_out, static_cast<float>(raw.t1_degc_x8 | ((raw.t1_t0_msb & 0x0CU) << 6U)) / 8.F) {
+  }
+
+  [[nodiscard]] constexpr auto relativeHumidityPercent(const RawData& raw) const -> float {
+    return std::clamp(humidity_(raw.humidity), 0.F, 100.F);
+  }
+  // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
+
+  [[nodiscard]] constexpr auto temperatureCelsius(const RawData& raw) const -> float {
+    return temperature_(raw.temperature);
+  }
+
+private:
+  Line humidity_;
+  Line temperature_;
+};
 
 }  // namespace grape::rpi::sense_hat::hts221

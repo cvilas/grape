@@ -7,10 +7,10 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
-#include <memory>
 #include <type_traits>
 
 #include "grape/error.h"
+#include "grape/rpi/sense_hat/i2c_bus.h"
 #include "grape/wall_clock.h"
 
 namespace grape::rpi::sense_hat {
@@ -21,6 +21,7 @@ struct Vec3 {
   T x{};
   T y{};
   T z{};
+  constexpr auto operator==(const Vec3&) const -> bool = default;
 };
 
 /// Raw IMU sample
@@ -28,8 +29,9 @@ struct ImuSample {
   WallClock::TimePoint timestamp;  //!< Sample timestamp
   Vec3<std::int16_t> gyro{};       //!< Raw gyroscope counts
   Vec3<std::int16_t> accel{};      //!< Raw accelerometer counts
-  Vec3<std::int16_t> mag{};        //!< Raw magnetometer counts (updated at mag rate)
-  bool mag_updated{ false };       //!< True if mag was read this tick
+  Vec3<std::int16_t> mag{};        //!< Raw magnetometer counts
+  bool inertial_updated{ false };  //!< True if gyro or accel differ from the previous sample
+  bool mag_updated{ false };       //!< True if mag differs from the previous sample
 };
 
 static_assert(std::is_trivially_copyable_v<ImuSample>);
@@ -44,7 +46,11 @@ public:
   };
 
   explicit InertialSensor(const Config& config);
-  [[nodiscard]] auto read() const -> std::expected<ImuSample, Error>;
+
+  /// Reads the latest sample. Call at about 500 Hz:
+  /// - Gyroscope and accelerometer update at 476 Hz, so some samples repeat.
+  /// - Magnetometer updates at 80 Hz, and is read on every 6th call.
+  [[nodiscard]] auto read() -> std::expected<ImuSample, Error>;
 
   ~InertialSensor();
   InertialSensor(const InertialSensor&) = delete;
@@ -53,8 +59,9 @@ public:
   auto operator=(InertialSensor&&) = delete;
 
 private:
-  struct Impl;
-  std::unique_ptr<Impl> impl_;
+  I2CBus bus_;
+  std::uint64_t tick_{ 0 };
+  ImuSample last_sample_{};
 };
 
 }  // namespace grape::rpi::sense_hat

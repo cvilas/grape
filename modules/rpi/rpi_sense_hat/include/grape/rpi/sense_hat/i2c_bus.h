@@ -4,10 +4,15 @@
 
 #pragma once
 
+#include <array>
+#include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <span>
+#include <type_traits>
+#include <utility>
 
 #include "grape/error.h"
 
@@ -19,11 +24,6 @@ enum class DevAddr : std::uint8_t {};
 /// I2C register address
 enum class RegAddr : std::uint8_t {};
 
-/// Combine a register address with a modifier byte (e.g. auto-increment bit)
-[[nodiscard]] constexpr auto operator|(RegAddr lhs, std::uint8_t rhs) -> RegAddr {
-  return static_cast<RegAddr>(static_cast<std::uint8_t>(lhs) | rhs);
-}
-
 //=================================================================================================
 /// Interface to devices on an i2c bus
 ///
@@ -34,32 +34,40 @@ public:
   /// @return Bus handle on success, error on failure
   [[nodiscard]] static auto open(const std::filesystem::path& bus) -> std::expected<I2CBus, Error>;
 
-  /// Write one or more consecutive registers to a device on the bus.
-  /// @param dev_addr 7-bit I2C device address
-  /// @param reg Address of the first register to write
-  /// @param data Bytes to write starting at @p reg. For a single byte, pass a 1-element span.
+  /// Write a device register
   /// @return Nothing on success, error on failure
-  [[nodiscard]] auto write(DevAddr dev_addr, RegAddr reg, std::span<const std::uint8_t> data) const
+  [[nodiscard]] auto write(DevAddr dev_addr, RegAddr reg, std::uint8_t value) const
       -> std::expected<void, Error>;
 
-  /// Read one or more consecutive registers from a device on the bus.
+  /// Read consecutive device registers in a single transaction
+  /// @tparam T Type matching the layout of the registers. Multi-byte integers are little-endian.
   /// @param dev_addr 7-bit I2C device address
   /// @param reg Address of the first register to read
-  /// @param data Buffer to receive bytes starting at @p reg. For a single byte, pass a 1-element
-  /// span.
-  /// @return Nothing on success, error on failure
-  [[nodiscard]] auto read(DevAddr dev_addr, RegAddr reg, std::span<std::uint8_t> data) const
-      -> std::expected<void, Error>;
+  /// @return Register contents on success, error on failure
+  template <typename T>
+    requires std::is_trivially_copyable_v<T>
+  [[nodiscard]] auto read(DevAddr dev_addr, RegAddr reg) const -> std::expected<T, Error> {
+    static_assert(std::endian::native == std::endian::little);
+    auto bytes = std::array<std::uint8_t, sizeof(T)>{};
+    if (const auto rc = readBytes(dev_addr, reg, bytes); not rc) {
+      return std::unexpected(rc.error());
+    }
+    return std::bit_cast<T>(bytes);
+  }
 
   ~I2CBus();
   I2CBus(const I2CBus&) = delete;
   auto operator=(const I2CBus&) -> I2CBus& = delete;
-  I2CBus(I2CBus&& other) noexcept;
-  auto operator=(I2CBus&& other) noexcept -> I2CBus&;
+  I2CBus(I2CBus&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {
+  }
+  auto operator=(I2CBus&&) -> I2CBus& = delete;
 
 private:
-  void close();
-  explicit I2CBus(int fd);
+  explicit I2CBus(int fd) : fd_(fd) {
+  }
+  [[nodiscard]] auto readBytes(DevAddr dev_addr, RegAddr reg, std::span<std::uint8_t> data) const
+      -> std::expected<void, Error>;
+
   int fd_{ -1 };
 };
 

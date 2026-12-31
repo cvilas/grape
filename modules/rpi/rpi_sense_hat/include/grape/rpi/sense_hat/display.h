@@ -25,13 +25,9 @@ public:
     std::uint8_t b;
   };
 
-  union RGB565 {
-    std::uint16_t value;
-    struct {
-      std::uint16_t r : 5;
-      std::uint16_t g : 6;
-      std::uint16_t b : 5;
-    } bits;
+  /// Red in the top 5 bits, green in the middle 6 bits, blue in the bottom 5 bits
+  struct RGB565 {
+    std::uint16_t value{};
   };
 
   static constexpr auto WIDTH = 8U;
@@ -40,12 +36,9 @@ public:
 
   static constexpr auto transform(const RGB888& color) -> RGB565 {
     // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
-    const auto red = static_cast<std::uint32_t>(color.r);
-    const auto green = static_cast<std::uint32_t>(color.g);
-    const auto blue = static_cast<std::uint32_t>(color.b);
-    return RGB565{
-      .value =
-          static_cast<std::uint16_t>(((red >> 3U) << 11U) | ((green >> 2U) << 5U) | (blue >> 3U)),
+    return {
+      .value = static_cast<std::uint16_t>(((color.r & 0xF8U) << 8U) | ((color.g & 0xFCU) << 3U) |
+                                          ((color.b & 0xF8U) >> 3U)),
     };
     // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
   }
@@ -62,12 +55,7 @@ public:
   auto operator=(Display&&) = delete;
 
 private:
-  [[nodiscard]] auto get(const Coordinate& coord) const -> RGB565;
-  [[nodiscard]] auto get() const -> std::span<const RGB565, NUM_PIXELS>;
-  [[nodiscard]] auto get() -> std::span<RGB565, NUM_PIXELS>;
-
-  static constexpr auto FB_BYTES = NUM_PIXELS * sizeof(RGB565);
-  RGB565* frame_buf_{ nullptr };
+  std::span<RGB565, NUM_PIXELS> frame_buf_;
 };
 
 }  // namespace grape::rpi::sense_hat
