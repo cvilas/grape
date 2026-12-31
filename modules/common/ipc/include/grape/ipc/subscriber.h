@@ -5,6 +5,8 @@
 #pragma once
 
 #include <expected>
+#include <functional>
+#include <utility>
 
 #include "grape/ipc/error.h"
 #include "grape/ipc/raw_subscriber.h"
@@ -24,31 +26,26 @@ public:
                                           const SampleInfo&)>;
 
   Subscriber(const TopicAttr& topic_attr, DataCallback&& data_cb,
-             MatchCallback&& match_cb = nullptr);
+             MatchCallback&& match_cb = nullptr)
+    : RawSubscriber(
+          toTopic(topic_attr), TopicAttr::QOS,
+          [callback = std::move(data_cb)](const Sample& sample) {
+            if (not callback) {
+              return;
+            }
+            auto data = std::expected<typename TopicAttr::DataType, Error>{};
+            auto stream = serdes::InStream(sample.data);
+            if (not serdes::Deserialiser(stream).unpack(*data)) {
+              data = std::unexpected{ Error::DeserialisationFailed };
+            }
+            callback(data, sample.info);
+          },
+          std::move(match_cb)) {
+  }
 };
 
 template <TopicAttributes TopicAttr>
 Subscriber(const TopicAttr&, typename Subscriber<TopicAttr>::DataCallback&&,
            MatchCallback&& = nullptr) -> Subscriber<TopicAttr>;
 
-//-------------------------------------------------------------------------------------------------
-template <TopicAttributes TopicAttr>
-Subscriber<TopicAttr>::Subscriber(const TopicAttr& topic_attr, DataCallback&& data_cb,
-                                  MatchCallback&& match_cb)
-  : RawSubscriber(
-        toTopic(topic_attr), topic_attr.QOS,
-        [moved_data_cb = std::move(data_cb)](const Sample& sample) {
-          if (not moved_data_cb) {
-            return;
-          }
-          auto result = std::expected<typename TopicAttr::DataType, Error>{ std::in_place };
-          auto stream = serdes::InStream(sample.data);
-          auto deserialiser = serdes::Deserialiser(stream);
-          if (not deserialiser.unpack(*result)) {
-            result = std::unexpected{ Error::DeserialisationFailed };
-          }
-          moved_data_cb(result, sample.info);
-        },
-        std::move(match_cb)) {
-}
 }  // namespace grape::ipc

@@ -4,7 +4,7 @@
 
 import time
 from datetime import datetime
-from grape_ipc_py import init, Config, RawSubscriber, QoS, ok
+from grape_ipc_py import init, Config, RawSubscriber, QoS, Topic, ok
 
 
 def from_bytes(data: bytes) -> str:

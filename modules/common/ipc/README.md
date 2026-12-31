@@ -29,7 +29,7 @@ By default, an IPC session restricts all its messages to within the localhost. S
 backend uses multicast for inter-host communications, additional configuration is required on the 
 participating hosts and the network infrastructure to enable message passing across a LAN.
 
-- In your IPC application set `scope` to `ipc::Config:Scope::Network`
+- In your IPC application set `scope` to `ipc::Config::Scope::Network`
 - On your host
   - [Configure multicast routes](https://eclipse-ecal.github.io/ecal/latest/getting_started/network.html)  
   - For TCP pub/sub, ensure hostnames are [resolvable](https://eclipse-ecal.github.io/ecal/latest/getting_started/services.html#hostname-resolution)
@@ -42,6 +42,15 @@ participating hosts and the network infrastructure to enable message passing acr
 uv pip install <install_location>/share/grape/py/wheels/grape_ipc_py-*.whl
 ``` 
 * Test by running `examples/pub_example.py` and `examples/sub_example.py`
+
+### Benchmarks
+
+```bash
+grape_ipc_bench
+gbs/tools/compare_bench.sh ipc [<commit>]   # compare the working tree with a commit
+```
+
+`grape_ipc_perf_pub` and `grape_ipc_perf_sub` measure latency and throughput between processes or hosts.
 
 ## Roadmap
 

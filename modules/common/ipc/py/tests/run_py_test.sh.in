@@ -6,7 +6,7 @@
 # Requires uv (https://docs.astral.sh/uv/). Install via toolchains/install_base.sh.
 
 WHEELS_DIR="@PY_WHEELS_DIR@"
-TEST_SCRIPT="@CMAKE_CURRENT_SOURCE_DIR@/host_raw_pub_sub_test.py"
+TEST_SCRIPT="@CMAKE_CURRENT_SOURCE_DIR@/bindings_test.py"
 VENV_DIR="/tmp/grape_ipc_py_test_venv_$$"
 TEST_RESULT=0
 
