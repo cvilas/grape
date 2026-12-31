@@ -138,7 +138,6 @@ void setupIpc() {
 std::atomic_bool s_exit = false;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 void onSignal(int /*signum*/) {
   s_exit = true;
-  std::puts("\nExit signal received");
 }
 
 //-------------------------------------------------------------------------------------------------
