@@ -198,10 +198,6 @@ screen-space σ' = f·σ/d = 50 px.
 reappear as it moves, causing flicker. Adding a small constant (0.3 px²) to the diagonal of Σ' blurs
 every splat to at least about a pixel wide. This is `LOW_PASS_PX2`.
 
-PLY point-cloud vertices use zero-scale splats. Their zero 3D covariance projects to zero, so
-this low-pass term provides their small, fixed-screen-size footprint. They are shaded and blended
-like other splats rather than as hard, depth-tested points.
-
 Code: steps 1 to 3 in [`splat.vert`](../src/shaders/splat.vert).
 
 ### 6.2 Covering the ellipse with a quad
@@ -271,10 +267,7 @@ the camera moves. Two simplifications make this fast:
 - **Sort approximately.** Depths are quantised into 65536 buckets and sorted with a counting sort,
   which is linear in the number of splats.
 
-The sort runs on a background thread, and rendering continues with the previous order until a new
-one is ready.
-
-Code: [`depth_sort.cpp`](../src/depth_sort.cpp), [`async_sorter.h`](../src/async_sorter.h).
+Code: [`depth_sort.cpp`](../src/depth_sort.cpp).
 
 ## 7. Where scenes come from
 
@@ -319,7 +312,7 @@ There is no single standard. The two formats this viewer reads are described in
 Concept                                   | Code
 ------------------------------------------|-----
 Splat parameters                          | `Splat` in [`splat.h`](../include/grape/splat/splat.h)
-Σ = R·S·Sᵀ·Rᵀ                             | `covariance()` in [`splat.cpp`](../src/splat.cpp)
+Σ = R·S·Sᵀ·Rᵀ                             | `covariance()` in [`splat.h`](../include/grape/splat/splat.h)
 Quaternion to rotation matrix             | `rotationOf()` in [`math.h`](../include/grape/splat/math.h), via [grape::linalg](../../../common/linalg/README.md)
 Projection Σ' = J·W·Σ·Wᵀ·Jᵀ               | Step 3 in [`splat.vert`](../src/shaders/splat.vert)
 Ellipse axes, quad                        | Steps 4 and 5 in [`splat.vert`](../src/shaders/splat.vert)

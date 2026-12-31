@@ -42,8 +42,6 @@ set(HEADERS
     include/grape/splat/file_io.h include/grape/splat/math.h include/grape/splat/splat.h
     include/grape/splat/viewer.h)
 set(SOURCES
-    src/async_sorter.h
-    src/async_sorter.cpp
     src/depth_sort.cpp
     src/examiner_camera.cpp
     src/file_io.cpp
@@ -59,7 +57,8 @@ define_module_library(
   SOURCES ${SOURCES}
   PUBLIC_HEADERS ${HEADERS}
   SYSTEM_PRIVATE_INCLUDE_PATHS ${SHADER_OUTPUT_DIR}
-  PUBLIC_LINK_LIBS "grape::base;grape::linalg;SDL3::SDL3")
+  PUBLIC_LINK_LIBS "grape::base;grape::linalg"
+  PRIVATE_LINK_LIBS "SDL3::SDL3")
 add_dependencies(${CMAKE_PROJECT_NAME}_splat ${CMAKE_PROJECT_NAME}_splat_shaders)
 
 add_subdirectory(apps)

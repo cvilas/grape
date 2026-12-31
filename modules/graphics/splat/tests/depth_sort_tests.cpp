@@ -4,8 +4,7 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <span>
-#include <utility>
+#include <limits>
 #include <vector>
 
 #include "catch2/catch_test_macros.hpp"
@@ -14,67 +13,64 @@
 
 namespace {
 
+using grape::splat::DepthSorter;
 using grape::splat::ExaminerCamera;
+using grape::splat::Mat4;
 using grape::splat::ORIGIN;
 using grape::splat::Vec3;
+using Order = std::vector<std::uint32_t>;
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
 
 //-------------------------------------------------------------------------------------------------
-auto sortBackToFront(std::span<const Vec3> positions, const grape::splat::Mat4& view)
-    -> std::vector<std::uint32_t> {
-  return grape::splat::DepthSorter{}.sort(positions, view);
+auto sorted(const std::vector<Vec3>& positions, const Mat4& view = {}) -> Order {
+  auto sorter = DepthSorter{};
+  const auto order = sorter.sort(positions, view);
+  return { order.begin(), order.end() };
+}
+
+//-------------------------------------------------------------------------------------------------
+/// @return Position at a depth from the identity view: camera at origin looking along -Z
+constexpr auto atDepth(float depth) -> Vec3 {
+  return Vec3{ 0.F, 0.F, -depth };
 }
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Splats are ordered farthest first", "[depth_sort]") {
-  // Identity view: camera at origin looking along -Z
-  const auto positions = std::vector<Vec3>{
-    Vec3{ 0.F, 0.F, -2.F },
-    Vec3{ 0.F, 0.F, -10.F },
-    Vec3{ 3.F, 0.F, -5.F },
-    Vec3{ 0.F, 0.F, -1.F },
-  };
-  CHECK(sortBackToFront(positions, {}) == std::vector<std::uint32_t>{ 1, 2, 0, 3 });
+  CHECK(sorted({ atDepth(2.F), atDepth(10.F), Vec3{ 3.F, 0.F, -5.F }, atDepth(1.F) }) ==
+        Order{ 1, 2, 0, 3 });
 }
 
 //-------------------------------------------------------------------------------------------------
-TEST_CASE("Splats behind the camera are culled", "[depth_sort]") {
-  const auto positions = std::vector<Vec3>{
-    Vec3{ 0.F, 0.F, 2.F },
-    Vec3{ 0.F, 0.F, -3.F },
-    Vec3{ 0.F, 0.F, 0.F },
-  };
-  CHECK(sortBackToFront(positions, {}) == std::vector<std::uint32_t>{ 1 });
-  CHECK(sortBackToFront(std::vector<Vec3>{ Vec3{ 0.F, 0.F, 1.F } }, {}).empty());
+TEST_CASE("Splats behind the camera or not at a finite depth are dropped", "[depth_sort]") {
+  constexpr auto INF = std::numeric_limits<float>::infinity();
+  constexpr auto NOT_A_NUMBER = std::numeric_limits<float>::quiet_NaN();
+  CHECK(sorted({ atDepth(-2.F), atDepth(3.F), atDepth(0.F), atDepth(INF),
+                 atDepth(NOT_A_NUMBER) }) == Order{ 1 });
+  CHECK(sorted({ atDepth(-1.F) }).empty());
+  CHECK(sorted({}).empty());
 }
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Sort order follows the camera", "[depth_sort]") {
-  const auto positions = std::vector<Vec3>{
-    Vec3{ 0.F, 0.F, 1.F },
-    Vec3{ 0.F, 0.F, -1.F },
-  };
+  const auto positions = std::vector{ atDepth(-1.F), atDepth(1.F) };
   auto camera = ExaminerCamera{};
-
   camera.viewAll(ORIGIN, 1.F, Vec3{ 0.F, 1.F, 0.F });  // camera on +Z axis
-  CHECK(sortBackToFront(positions, camera.viewMatrix()) == std::vector<std::uint32_t>{ 1, 0 });
-
+  CHECK(sorted(positions, camera.viewMatrix()) == Order{ 1, 0 });
   camera.viewAll(ORIGIN, 1.F, Vec3{ 0.F, -1.F, 0.F });  // camera on -Z axis
-  CHECK(sortBackToFront(positions, camera.viewMatrix()) == std::vector<std::uint32_t>{ 0, 1 });
+  CHECK(sorted(positions, camera.viewMatrix()) == Order{ 0, 1 });
 }
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Large scenes sort the same as small ones, with reused memory", "[depth_sort]") {
-  // Enough splats to be split across threads. Depths repeat, so buckets hold many splats each.
-  auto positions = std::vector<Vec3>(1'000'000);
+  // Enough splats for more chunks than threads. Depths repeat, so buckets hold many splats each.
+  auto positions = std::vector<Vec3>(500'000);
   for (auto i = 0UZ; i < positions.size(); ++i) {
-    positions.at(i) = Vec3{ 0.F, 0.F, -1.F - static_cast<float>(i % 1000) };
+    positions.at(i) = atDepth(1.F + static_cast<float>(i % 1000));
   }
-  auto sorter = grape::splat::DepthSorter{};
-  auto order = std::vector<std::uint32_t>{};
+  auto sorter = DepthSorter{};
   for (auto pass = 0; pass < 2; ++pass) {
-    order = sorter.sort(positions, {}, std::move(order));
+    const auto order = sorter.sort(positions, {});
     REQUIRE(order.size() == positions.size());
     // Farthest first, and within equal depth, in index order
     CHECK(std::ranges::is_sorted(order, [&](std::uint32_t ia, std::uint32_t ib) {

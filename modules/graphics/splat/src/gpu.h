@@ -6,19 +6,22 @@
 
 // Thin RAII wrappers over the SDL3 GPU API.
 //
-// This is plumbing: none of it is specific to gaussian splatting. It is kept out of viewer.cpp so
-// that the renderer reads as a description of the algorithm. Every function panics on failure.
+// This is plumbing: none of it is specific to gaussian splatting. It is kept out of renderer.cpp
+// so that the renderer reads as a description of the algorithm. Every function panics on failure.
 
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <functional>
+#include <memory>
 #include <span>
-#include <utility>
 
+#include <SDL3/SDL_error.h>
 #include <SDL3/SDL_gpu.h>
 #include <SDL3/SDL_video.h>
 
 #include "grape/compiler_attributes.h"
+#include "grape/exception.h"
 
 namespace grape::splat::gpu {
 
@@ -34,86 +37,56 @@ struct SdlVideo {
 };
 
 //-------------------------------------------------------------------------------------------------
-/// Owns a resource created from a GPU device
-template <typename T, void (*Release)(SDL_GPUDevice*, T*)>
-class Handle {
-public:
-  Handle() = default;
-  Handle(SDL_GPUDevice* device GRAPE_LIFETIMEBOUND, T* handle GRAPE_LIFETIMEBOUND)
-    : device_(device), handle_(handle) {
+/// Panic with the SDL error if a call returned false
+inline void check(bool ok, const char* function) {
+  if (not ok) {
+    panic(std::format("{}: {}", function, SDL_GetError()));
   }
-  ~Handle() {
-    reset();
-  }
-  Handle(Handle&& other) noexcept
-    : device_(std::exchange(other.device_, nullptr))
-    , handle_(std::exchange(other.handle_, nullptr)) {
-  }
-  auto operator=(Handle&& other) noexcept -> Handle& {
-    if (this != &other) {
-      reset();
-      device_ = std::exchange(other.device_, nullptr);
-      handle_ = std::exchange(other.handle_, nullptr);
-    }
-    return *this;
-  }
-  Handle(const Handle&) = delete;
-  auto operator=(const Handle&) = delete;
+}
 
-  void reset() {
-    if (handle_ != nullptr) {
-      Release(device_, handle_);
-    }
-    handle_ = nullptr;
-  }
-
-  [[nodiscard]] auto get() const -> T* {
-    return handle_;
-  }
-
-private:
-  SDL_GPUDevice* device_{ nullptr };
-  T* handle_{ nullptr };
-};
-
-using Shader = Handle<SDL_GPUShader, SDL_ReleaseGPUShader>;
-using Pipeline = Handle<SDL_GPUGraphicsPipeline, SDL_ReleaseGPUGraphicsPipeline>;
-using Buffer = Handle<SDL_GPUBuffer, SDL_ReleaseGPUBuffer>;
-using TransferBuffer = Handle<SDL_GPUTransferBuffer, SDL_ReleaseGPUTransferBuffer>;
-using Texture = Handle<SDL_GPUTexture, SDL_ReleaseGPUTexture>;
+/// @return ptr, or panics with the SDL error if it is nullptr
+template <typename T>
+auto check(T* ptr GRAPE_LIFETIMEBOUND, const char* function) -> T* {
+  check(ptr != nullptr, function);
+  return ptr;
+}
 
 //-------------------------------------------------------------------------------------------------
-/// Binds a window to a GPU device for presentation, for the lifetime of the object
-class WindowClaim {
-public:
-  WindowClaim(SDL_GPUDevice* device GRAPE_LIFETIMEBOUND, SDL_Window* window GRAPE_LIFETIMEBOUND);
-  ~WindowClaim();
-  WindowClaim(const WindowClaim&) = delete;
-  WindowClaim(WindowClaim&&) = delete;
-  auto operator=(const WindowClaim&) = delete;
-  auto operator=(WindowClaim&&) = delete;
-
-private:
-  SDL_GPUDevice* device_;
-  SDL_Window* window_;
+/// Owns a resource created from a GPU device
+template <auto Release>
+struct Releaser {
+  SDL_GPUDevice* device{ nullptr };
+  template <typename T>
+  void operator()(T* handle) const {
+    Release(device, handle);
+  }
 };
+using Shader = std::unique_ptr<SDL_GPUShader, Releaser<SDL_ReleaseGPUShader>>;
+using Pipeline = std::unique_ptr<SDL_GPUGraphicsPipeline, Releaser<SDL_ReleaseGPUGraphicsPipeline>>;
+using Buffer = std::unique_ptr<SDL_GPUBuffer, Releaser<SDL_ReleaseGPUBuffer>>;
+using TransferBuffer =
+    std::unique_ptr<SDL_GPUTransferBuffer, Releaser<SDL_ReleaseGPUTransferBuffer>>;
+using Texture = std::unique_ptr<SDL_GPUTexture, Releaser<SDL_ReleaseGPUTexture>>;
+/// A window bound to a GPU device for presentation. Does not own the window itself.
+using WindowClaim = std::unique_ptr<SDL_Window, Releaser<SDL_ReleaseWindowFromGPUDevice>>;
+
+/// Bind a window to a GPU device for presentation
+auto claimWindow(SDL_GPUDevice* device, SDL_Window* window) -> WindowClaim;
 
 /// Create a shader from a SPIR-V binary
-auto createShader(SDL_GPUDevice* device GRAPE_LIFETIMEBOUND, std::span<const std::uint32_t> spirv,
+auto createShader(SDL_GPUDevice* device, std::span<const std::uint32_t> spirv,
                   SDL_GPUShaderStage stage, std::uint32_t num_storage_buffers,
                   std::uint32_t num_uniform_buffers) -> Shader;
 
 /// Create a GPU buffer that shaders can read as a storage buffer
-auto createStorageBuffer(SDL_GPUDevice* device GRAPE_LIFETIMEBOUND, std::size_t size_bytes)
-    -> Buffer;
+auto createStorageBuffer(SDL_GPUDevice* device, std::size_t size_bytes) -> Buffer;
 
 /// Create a 2D depth buffer
-auto createDepthTexture(SDL_GPUDevice* device GRAPE_LIFETIMEBOUND, SDL_GPUTextureFormat format,
-                        std::uint32_t width, std::uint32_t height) -> Texture;
+auto createDepthTexture(SDL_GPUDevice* device, SDL_GPUTextureFormat format, std::uint32_t width,
+                        std::uint32_t height) -> Texture;
 
 /// Create a CPU-writable staging buffer for uploads to GPU buffers
-auto createTransferBuffer(SDL_GPUDevice* device GRAPE_LIFETIMEBOUND, std::size_t size_bytes)
-    -> TransferBuffer;
+auto createTransferBuffer(SDL_GPUDevice* device, std::size_t size_bytes) -> TransferBuffer;
 
 /// Copy bytes into a transfer buffer, and record an upload from it into a GPU buffer
 void upload(SDL_GPUDevice* device, SDL_GPUCommandBuffer* cmd, SDL_GPUTransferBuffer* transfer,
@@ -125,11 +98,5 @@ void upload(SDL_GPUDevice* device, SDL_GPUCommandBuffer* cmd, SDL_GPUTransferBuf
 void uploadInChunks(SDL_GPUDevice* device, SDL_GPUBuffer* buffer, std::size_t size_bytes,
                     std::size_t chunk_bytes,
                     const std::function<void(std::span<std::byte>, std::size_t)>& fill);
-
-/// Acquire a command buffer
-auto acquireCommandBuffer(SDL_GPUDevice* device) -> SDL_GPUCommandBuffer*;
-
-/// Submit a command buffer
-void submit(SDL_GPUCommandBuffer* cmd);
 
 }  // namespace grape::splat::gpu

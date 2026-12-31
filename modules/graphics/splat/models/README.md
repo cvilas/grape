@@ -12,8 +12,8 @@ File                 | Gaussians / points | Size  | Recommended `--up` | Source 
 Example:
 
 ```bash
-grape_splat_view --file=modules/splat/models/racoonfamily.splat
-grape_splat_view --file=modules/splat/models/sample-point-cloud-100k-binary.ply --up=y
+grape_splat_view --file=modules/graphics/splat/models/racoonfamily.splat
+grape_splat_view --file=modules/graphics/splat/models/sample-point-cloud-100k-binary.ply --up=y
 ```
 
 ## Provenance

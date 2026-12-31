@@ -13,7 +13,7 @@ Each gaussian (`grape::splat::Splat`) has a position, per-axis standard deviatio
 orientation (unit quaternion) and an 8-bit RGBA colour, where alpha is the peak opacity. This is
 the information content of the `.splat` format ([file_formats.md](./file_formats.md)). The 3D
 covariance is `Σ = R·S·Sᵀ·Rᵀ` (Kerbl et al., 2023), computed once on the CPU at load time and
-uploaded with the position and colour into a GPU storage buffer (48 bytes per gaussian). The
+uploaded with the position and colour into a GPU storage buffer (40 bytes per gaussian). The
 upload goes through a fixed size staging buffer in chunks, so load time memory does not grow with
 a second copy of the scene. Afterwards the CPU keeps only what sorting, picking and view all
 need: positions, the largest scale of each gaussian, and the scene bounds (16 bytes per gaussian).
@@ -30,18 +30,16 @@ path:
 
 ## Rendering pipeline
 
-Frames are drawn on demand: only when the camera moves, a new sort order arrives, or the
-window changes. An idle view uses no GPU time; the event loop sleeps until the next event, and the
-sorter wakes it with an event when a new order is ready.
+Frames are drawn on demand: only when the camera moves or the window changes. An idle view uses no
+GPU time; the event loop sleeps until the next event.
 
 Per frame:
 
-1. **Sort** (CPU, worker thread): When the camera moves, gaussians in front of the camera are
-   ordered back-to-front by view depth. A single pass 16-bit counting sort is used. It is O(N)
-   and fast enough to keep up with interaction for ~1M gaussians, and the depth quantisation is
-   not visible in practice. Sorting runs asynchronously (`AsyncSorter`) so the render loop never
-   stalls; rendering uses the most recent completed order, which may lag the camera by a frame
-   or two during fast motion.
+1. **Sort** (CPU): When the camera moves, gaussians in front of the camera are ordered
+   back-to-front by view depth. A single pass 16-bit counting sort is used. It is O(N), and the
+   depth quantisation is not visible in practice. The sort runs while the GPU draws the previous
+   frame, so it does not limit the frame rate: for 786k gaussians on an Apple M1 Pro, sorting takes
+   2 ms and drawing takes 8 ms.
 2. **Upload**: The order (one `uint32` per visible gaussian) is copied to a GPU storage buffer
    through a cycled transfer buffer, so that the upload does not stall on frames in flight.
 3. **Draw**: One instanced draw call with 4 vertices (a triangle strip quad) per visible
@@ -108,7 +106,7 @@ File                                  | Contents
 `include/grape/splat/examiner_camera.h` | OpenInventor-style orbiting camera
 `include/grape/splat/file_io.h`       | `.splat` and `.ply` reading
 `include/grape/splat/math.h`          | Rendering math built on [grape::linalg](../../../common/linalg/README.md): type aliases, degenerate-input policies, GPU matrix layout
-`src/gpu.h`, `src/async_sorter.h`     | SDL GPU and threading plumbing
+`src/gpu.h`                           | SDL GPU plumbing
 
 ## Limitations
 

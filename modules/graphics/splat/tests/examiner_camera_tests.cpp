@@ -59,28 +59,25 @@ TEST_CASE("View all supports y-down and z-up conventions", "[examiner_camera]") 
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("Trackball rotation makes the scene follow the pointer", "[examiner_camera]") {
+  constexpr auto FRONT = Vec3{ 0.F, 0.F, 1.F };  // point on scene facing the camera
   auto camera = ExaminerCamera{};
   camera.viewAll(ORIGIN, 1.F, UP_Y);
   const auto distance = camera.distance();
-  const auto front = Vec3{ 0.F, 0.F, 1.F };  // point on scene facing the camera
+  const auto home = camera;
 
   std::ignore = camera.trackball(0.F, 0.F, 0.2F, 0.F, 1.F);  // drag right
-  const auto pt = transformPoint(camera.viewMatrix(), front);
-  CHECK(pt(0) > 0.F);
-  CHECK(pt(1) == Approx(0.F).margin(1e-5));
+  const auto right = transformPoint(camera.viewMatrix(), FRONT);
+  CHECK(right(0) > 0.F);
+  CHECK(right(1) == Approx(0.F).margin(1e-5));
   // orbits the focal point at constant distance
   CHECK(norm(camera.position()) == Approx(distance));
   checkNear(camera.focalPoint(), {});
-}
 
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Trackball drag up tilts scene upwards", "[examiner_camera]") {
-  auto camera = ExaminerCamera{};
-  camera.viewAll(ORIGIN, 1.F, UP_Y);
-  std::ignore = camera.trackball(0.F, 0.F, 0.F, 0.3F, 1.F);
-  const auto pt = transformPoint(camera.viewMatrix(), Vec3{ 0.F, 0.F, 1.F });
-  CHECK(pt(1) > 0.F);
-  CHECK(pt(0) == Approx(0.F).margin(1e-5));
+  camera = home;
+  std::ignore = camera.trackball(0.F, 0.F, 0.F, 0.3F, 1.F);  // drag up
+  const auto up = transformPoint(camera.viewMatrix(), FRONT);
+  CHECK(up(0) == Approx(0.F).margin(1e-5));
+  CHECK(up(1) > 0.F);
 }
 
 //-------------------------------------------------------------------------------------------------

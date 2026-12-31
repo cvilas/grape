@@ -14,9 +14,9 @@
 #include <cstring>
 #include <format>
 #include <memory>
-#include <optional>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 
 #include <fcntl.h>
@@ -28,6 +28,8 @@ namespace {
 
 using grape::splat::normalize;
 using grape::splat::Quat;
+using grape::splat::Rgba;
+using grape::splat::Scene;
 using grape::splat::Splat;
 using grape::splat::Vec3;
 using grape::splat::Vec3d;
@@ -38,7 +40,6 @@ static_assert(std::endian::native == std::endian::little,
 /// Zeroth-order spherical harmonics basis constant: 1 / (2·sqrt(π))
 constexpr auto SH_C0 = 0.28209479177387814F;
 constexpr auto COLOR_MAX = 255.F;
-constexpr auto COLOR_MAX_U8 = std::uint8_t{ 255 };
 constexpr auto QUAT_SCALE = 128.F;
 
 //-------------------------------------------------------------------------------------------------
@@ -91,88 +92,73 @@ auto decodeQuantisedQuat(std::array<std::uint8_t, 4> bytes) -> Quat {
 //=================================================================================================
 
 //-------------------------------------------------------------------------------------------------
-enum class PlyType : std::uint8_t { Int8, UInt8, Int16, UInt16, Int32, UInt32, Float32, Float64 };
+/// How to read a scalar type
+struct PlyType {
+  /// Reads one value per element of values, the first at offset and the rest stride bytes apart
+  using Reader = void (*)(std::span<const std::byte> data, std::size_t offset, std::size_t stride,
+                          std::endian endian, std::span<double> values);
+  std::size_t size;
+  bool is_float;
+  Reader read;
+};
+
+template <typename T>
+constexpr auto PLY_TYPE = PlyType{
+  .size = sizeof(T),
+  .is_float = std::is_floating_point_v<T>,
+  .read =
+      // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+  [](std::span<const std::byte> data, std::size_t offset, std::size_t stride, std::endian endian,
+     std::span<double> values) {
+    for (auto& value : values) {
+      value = static_cast<double>(readAs<T>(data, offset, endian));
+      offset += stride;
+    }
+  },
+};
+
+/// Records decoded at a time. Reading a property for a run of records keeps the per-type dispatch
+/// out of the per-value loop.
+constexpr auto PLY_CHUNK = 256UZ;
+
+/// Values of N properties for a run of records, one column per property
+template <std::size_t N>
+using PlyColumns = std::array<std::array<double, PLY_CHUNK>, N>;
 
 //-------------------------------------------------------------------------------------------------
-auto parsePlyType(std::string_view name) -> std::optional<PlyType> {
-  static constexpr auto TYPES = std::to_array<std::pair<std::string_view, PlyType>>({
-      { "char", PlyType::Int8 },
-      { "int8", PlyType::Int8 },
-      { "uchar", PlyType::UInt8 },
-      { "uint8", PlyType::UInt8 },
-      { "short", PlyType::Int16 },
-      { "int16", PlyType::Int16 },
-      { "ushort", PlyType::UInt16 },
-      { "uint16", PlyType::UInt16 },
-      { "int", PlyType::Int32 },
-      { "int32", PlyType::Int32 },
-      { "uint", PlyType::UInt32 },
-      { "uint32", PlyType::UInt32 },
-      { "float", PlyType::Float32 },
-      { "float32", PlyType::Float32 },
-      { "double", PlyType::Float64 },
-      { "float64", PlyType::Float64 },
+/// @return The type with the given name, or nullptr if there is none
+constexpr auto findPlyType(std::string_view name) -> const PlyType* {
+  constexpr auto TYPES = std::to_array<std::pair<std::string_view, const PlyType*>>({
+      { "char", &PLY_TYPE<std::int8_t> },
+      { "int8", &PLY_TYPE<std::int8_t> },
+      { "uchar", &PLY_TYPE<std::uint8_t> },
+      { "uint8", &PLY_TYPE<std::uint8_t> },
+      { "short", &PLY_TYPE<std::int16_t> },
+      { "int16", &PLY_TYPE<std::int16_t> },
+      { "ushort", &PLY_TYPE<std::uint16_t> },
+      { "uint16", &PLY_TYPE<std::uint16_t> },
+      { "int", &PLY_TYPE<std::int32_t> },
+      { "int32", &PLY_TYPE<std::int32_t> },
+      { "uint", &PLY_TYPE<std::uint32_t> },
+      { "uint32", &PLY_TYPE<std::uint32_t> },
+      { "float", &PLY_TYPE<float> },
+      { "float32", &PLY_TYPE<float> },
+      { "double", &PLY_TYPE<double> },
+      { "float64", &PLY_TYPE<double> },
   });
-  const auto* const it =
-      std::ranges::find(TYPES, name, &std::pair<std::string_view, PlyType>::first);
-  if (it == TYPES.end()) {
-    return std::nullopt;
+  for (const auto& [key, type] : TYPES) {
+    if (key == name) {
+      return type;
+    }
   }
-  return it->second;
-}
-
-//-------------------------------------------------------------------------------------------------
-constexpr auto sizeOf(PlyType type) -> std::size_t {
-  switch (type) {
-    case PlyType::Int8:
-      return sizeof(std::int8_t);
-    case PlyType::UInt8:
-      return sizeof(std::uint8_t);
-    case PlyType::Int16:
-      return sizeof(std::int16_t);
-    case PlyType::UInt16:
-      return sizeof(std::uint16_t);
-    case PlyType::Int32:
-      return sizeof(std::int32_t);
-    case PlyType::UInt32:
-      return sizeof(std::uint32_t);
-    case PlyType::Float32:
-      return sizeof(float);
-    case PlyType::Float64:
-      return sizeof(double);
-  }
-  return 0;
-}
-
-//-------------------------------------------------------------------------------------------------
-auto readPlyScalar(std::span<const std::byte> data, std::size_t offset, PlyType type,
-                   std::endian endian) -> double {
-  switch (type) {
-    case PlyType::Int8:
-      return readAs<std::int8_t>(data, offset, endian);
-    case PlyType::UInt8:
-      return readAs<std::uint8_t>(data, offset, endian);
-    case PlyType::Int16:
-      return readAs<std::int16_t>(data, offset, endian);
-    case PlyType::UInt16:
-      return readAs<std::uint16_t>(data, offset, endian);
-    case PlyType::Int32:
-      return readAs<std::int32_t>(data, offset, endian);
-    case PlyType::UInt32:
-      return readAs<std::uint32_t>(data, offset, endian);
-    case PlyType::Float32:
-      return static_cast<double>(readAs<float>(data, offset, endian));
-    case PlyType::Float64:
-      return readAs<double>(data, offset, endian);
-  }
-  return 0.;
+  return nullptr;
 }
 
 //-------------------------------------------------------------------------------------------------
 struct PlyProperty {
   std::string name;
-  PlyType type{ PlyType::Float32 };
-  std::size_t offset{ 0 };  //!< byte offset within the element record
+  PlyType type;
+  std::size_t offset;  //!< byte offset within the element record
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -185,32 +171,25 @@ struct PlyElement {
 };
 
 //-------------------------------------------------------------------------------------------------
-auto findPlyProperty(const PlyElement& element, std::string_view name) -> const PlyProperty* {
-  const auto it = std::ranges::find(element.properties, name, &PlyProperty::name);
-  return (it == element.properties.end()) ? nullptr : &(*it);
+/// @return true if element has a property with any of the names
+auto hasAnyProperty(const PlyElement& element, std::span<const std::string_view> names) -> bool {
+  return std::ranges::any_of(names, [&](std::string_view name) {
+    return std::ranges::contains(element.properties, name, &PlyProperty::name);
+  });
 }
 
 //-------------------------------------------------------------------------------------------------
+/// @return The properties with the given names, or an error if any are missing
 template <std::size_t N>
-auto optionalPlyProperties(const PlyElement& element, const std::array<std::string_view, N>& names)
-    -> std::expected<std::optional<std::array<const PlyProperty*, N>>, std::string> {
-  auto properties = std::array<const PlyProperty*, N>{};
-  auto found = 0UZ;
-  for (auto i = 0UZ; i < names.size(); ++i) {
-    properties.at(i) = findPlyProperty(element, names.at(i));
-    if (properties.at(i) != nullptr) {
-      ++found;
+auto findProperties(const PlyElement& element, const std::array<std::string_view, N>& names)
+    -> std::expected<std::array<PlyProperty, N>, std::string> {
+  auto properties = std::array<PlyProperty, N>{};
+  for (auto i = 0UZ; i < N; ++i) {
+    const auto it = std::ranges::find(element.properties, names.at(i), &PlyProperty::name);
+    if (it == element.properties.end()) {
+      return std::unexpected(std::format("PLY: Missing vertex property '{}'", names.at(i)));
     }
-  }
-  if (found == 0) {
-    return std::nullopt;
-  }
-  if (found != properties.size()) {
-    for (auto i = 0UZ; i < names.size(); ++i) {
-      if (properties.at(i) == nullptr) {
-        return std::unexpected(std::format("PLY: Missing vertex property '{}'", names.at(i)));
-      }
-    }
+    properties.at(i) = *it;
   }
   return properties;
 }
@@ -272,14 +251,14 @@ auto parsePlyProperty(std::span<const std::string_view> tokens, unsigned line_nu
   if (tokens.size() != 3) {
     return std::unexpected(std::format("PLY: Malformed property at line {}", line_number));
   }
-  const auto type = parsePlyType(tokens.at(1));
-  if (not type) {
+  const auto* const type = findPlyType(tokens.at(1));
+  if (type == nullptr) {
     return std::unexpected(
         std::format("PLY: Unknown type '{}' at line {}", tokens.at(1), line_number));
   }
   element.properties.push_back(
       { .name = std::string(tokens.at(2)), .type = *type, .offset = element.stride });
-  element.stride += sizeOf(*type);
+  element.stride += type->size;
   return {};
 }
 
@@ -402,6 +381,142 @@ private:
   std::span<const std::byte> mapping_;
 };
 
+constexpr auto PLY_POSITION_ATTRIBUTES = std::array<std::string_view, 3>{ "x", "y", "z" };
+constexpr auto PLY_COLOR_ATTRIBUTES = std::array<std::string_view, 3>{ "red", "green", "blue" };
+constexpr auto PLY_GAUSSIAN_ATTRIBUTES = std::array<std::string_view, 11>{
+  "f_dc_0",  "f_dc_1", "f_dc_2", "opacity", "scale_0", "scale_1",
+  "scale_2", "rot_0",  "rot_1",  "rot_2",   "rot_3",
+};
+
+//-------------------------------------------------------------------------------------------------
+/// @return Values of one record, gathered from columns
+template <std::size_t N>
+auto rowOf(const PlyColumns<N>& columns, std::size_t row) -> std::array<double, N> {
+  auto values = std::array<double, N>{};
+  for (auto i = 0UZ; i < N; ++i) {
+    values.at(i) = columns.at(i).at(row);
+  }
+  return values;
+}
+
+//-------------------------------------------------------------------------------------------------
+/// @return Colour channel from an integer in [0, 255], or a float in [0, 1]
+auto colorChannel(double channel, const PlyType& type) -> std::uint8_t {
+  const auto value = static_cast<float>(channel);
+  const auto is_normalised = type.is_float and value >= 0.F and value <= 1.F;
+  return toUnorm8(is_normalised ? value : value / COLOR_MAX);
+}
+
+//-------------------------------------------------------------------------------------------------
+/// @return Splat from the values of PLY_GAUSSIAN_ATTRIBUTES
+auto gaussianSplat(const Vec3& position,
+                   const std::array<double, PLY_GAUSSIAN_ATTRIBUTES.size()>& values) -> Splat {
+  const auto value = [&values](std::size_t index) { return static_cast<float>(values.at(index)); };
+  // Training optimises unconstrained numbers. The PLY stores those raw values, and each one is
+  // mapped into its valid range here, exactly as the training code does when rendering:
+  // - scale: stored as log(σ), so σ = exp(value) is always positive
+  // - opacity: stored as a logit, so α = sigmoid(value) is always in (0, 1)
+  // - rotation: any non-zero quaternion, normalised to a unit quaternion
+  // - colour: zeroth-order spherical harmonic coefficient. The view-independent colour is
+  //   SH_C0·f_dc, offset by 0.5 so that a zero coefficient is mid-grey.
+  // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
+  return {
+    .position = position,
+    .scale = Vec3{ std::exp(value(4)), std::exp(value(5)), std::exp(value(6)) },
+    // the PLY stores quaternion components in w, x, y, z order
+    .rotation = normalize(Quat{ .x = value(8), .y = value(9), .z = value(10), .w = value(7) }),
+    .color = { .r = toUnorm8(0.5F + (SH_C0 * value(0))),
+               .g = toUnorm8(0.5F + (SH_C0 * value(1))),
+               .b = toUnorm8(0.5F + (SH_C0 * value(2))),
+               .a = toUnorm8(sigmoid(value(3))),
+    },
+  };
+  // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
+}
+
+//-------------------------------------------------------------------------------------------------
+/// @return Scene from the records of vertex, which start at offset in data
+auto decodePlyVertices(std::span<const std::byte> data, std::size_t offset,
+                       const PlyElement& vertex, std::endian endian)
+    -> std::expected<Scene, std::string> {
+  const auto has_color = hasAnyProperty(vertex, PLY_COLOR_ATTRIBUTES);
+  const auto is_gaussian = hasAnyProperty(vertex, PLY_GAUSSIAN_ATTRIBUTES);
+  const auto position_props = findProperties(vertex, PLY_POSITION_ATTRIBUTES);
+  const auto color_props = findProperties(vertex, PLY_COLOR_ATTRIBUTES);
+  const auto gaussian_props = findProperties(vertex, PLY_GAUSSIAN_ATTRIBUTES);
+  if (not position_props) {
+    return std::unexpected(position_props.error());
+  }
+  if (is_gaussian and not gaussian_props) {
+    return std::unexpected(gaussian_props.error());
+  }
+  if (has_color and not color_props) {
+    return std::unexpected(color_props.error());
+  }
+
+  auto positions = PlyColumns<3>{};
+  // Reads the properties of count records, starting at record first, into columns
+  const auto read_columns = [&data, offset, stride = vertex.stride, endian]<std::size_t N>(
+                                std::size_t first, std::size_t count,
+                                const std::array<PlyProperty, N>& props, PlyColumns<N>& columns) {
+    for (auto i = 0UZ; i < N; ++i) {
+      const auto& prop = props.at(i);
+      prop.type.read(data, offset + (first * stride) + prop.offset, stride, endian,
+                     std::span{ columns.at(i) }.first(count));
+    }
+  };
+  const auto position_at = [&positions](std::size_t row) {
+    return Vec3d{ positions.at(0).at(row), positions.at(1).at(row), positions.at(2).at(row) };
+  };
+
+  // Origin is the mean of finite positions, so positions relative to it are small enough for float
+  auto sum = Vec3d{};
+  auto num_finite = 0UZ;
+  for (auto first = 0UZ; first < vertex.count; first += PLY_CHUNK) {
+    const auto count = std::min(PLY_CHUNK, vertex.count - first);
+    read_columns(first, count, *position_props, positions);
+    for (auto row = 0UZ; row < count; ++row) {
+      const auto pos = position_at(row);
+      if (std::isfinite(pos(0)) and std::isfinite(pos(1)) and std::isfinite(pos(2))) {
+        sum = sum + pos;
+        ++num_finite;
+      }
+    }
+  }
+  const auto origin = (num_finite == 0) ? Vec3d{} : sum / static_cast<double>(num_finite);
+
+  auto splats = std::vector<Splat>{};
+  splats.reserve(vertex.count);
+  auto colors = PlyColumns<3>{};
+  auto gaussians = PlyColumns<PLY_GAUSSIAN_ATTRIBUTES.size()>{};
+  for (auto first = 0UZ; first < vertex.count; first += PLY_CHUNK) {
+    const auto count = std::min(PLY_CHUNK, vertex.count - first);
+    read_columns(first, count, *position_props, positions);
+    if (is_gaussian) {
+      read_columns(first, count, *gaussian_props, gaussians);
+    } else if (has_color) {
+      read_columns(first, count, *color_props, colors);
+    }
+    for (auto row = 0UZ; row < count; ++row) {
+      const auto relative = position_at(row) - origin;
+      const auto position = Vec3{ relative(0), relative(1), relative(2) };
+      if (is_gaussian) {
+        splats.push_back(gaussianSplat(position, rowOf(gaussians, row)));
+        continue;
+      }
+      auto color = Rgba{ .r = 255, .g = 255, .b = 255, .a = 255 };  // NOLINT
+      if (has_color) {
+        const auto rgb = rowOf(colors, row);
+        color.r = colorChannel(rgb.at(0), color_props->at(0).type);
+        color.g = colorChannel(rgb.at(1), color_props->at(1).type);
+        color.b = colorChannel(rgb.at(2), color_props->at(2).type);
+      }
+      splats.push_back({ .position = position, .scale = {}, .rotation = {}, .color = color });
+    }
+  }
+  return Scene{ .origin = origin, .splats = std::move(splats) };
+}
+
 }  // namespace
 
 namespace grape::splat {
@@ -440,6 +555,9 @@ auto decodePly(std::span<const std::byte> data) -> std::expected<Scene, std::str
   }
 
   // Locate the vertex element. Elements preceding it must have fixed size records.
+  const auto fits = [&data](const PlyElement& element, std::size_t start) {
+    return element.stride == 0 or element.count <= (data.size() - start) / element.stride;
+  };
   auto offset = header->data_offset;
   const PlyElement* vertex = nullptr;
   for (const auto& element : header->elements) {
@@ -451,6 +569,9 @@ auto decodePly(std::span<const std::byte> data) -> std::expected<Scene, std::str
       return std::unexpected(std::format(
           "PLY: Unsupported list property in element '{}' before 'vertex'", element.name));
     }
+    if (not fits(element, offset)) {
+      return std::unexpected("PLY: File is truncated");
+    }
     offset += element.count * element.stride;
   }
   if (vertex == nullptr) {
@@ -459,120 +580,11 @@ auto decodePly(std::span<const std::byte> data) -> std::expected<Scene, std::str
   if (vertex->has_list_property) {
     return std::unexpected("PLY: List properties in 'vertex' are not supported");
   }
-  if (offset + (vertex->count * vertex->stride) > data.size()) {
+  if (not fits(*vertex, offset)) {
     return std::unexpected("PLY: File is truncated");
   }
 
-  static constexpr auto POSITION_ATTRIBUTES = std::array<std::string_view, 3>{ "x", "y", "z" };
-  auto position_props = std::array<const PlyProperty*, POSITION_ATTRIBUTES.size()>{};
-  for (auto i = 0UZ; i < POSITION_ATTRIBUTES.size(); ++i) {
-    position_props.at(i) = findPlyProperty(*vertex, POSITION_ATTRIBUTES.at(i));
-    if (position_props.at(i) == nullptr) {
-      return std::unexpected(
-          std::format("PLY: Missing vertex property '{}'", POSITION_ATTRIBUTES.at(i)));
-    }
-  }
-
-  static constexpr auto GAUSSIAN_ATTRIBUTES = std::array<std::string_view, 11>{
-    "f_dc_0",  "f_dc_1", "f_dc_2", "opacity", "scale_0", "scale_1",
-    "scale_2", "rot_0",  "rot_1",  "rot_2",   "rot_3",
-  };
-  const auto gaussian_props = optionalPlyProperties(*vertex, GAUSSIAN_ATTRIBUTES);
-  if (not gaussian_props) {
-    return std::unexpected(gaussian_props.error());
-  }
-  const auto is_gaussian = gaussian_props->has_value();
-
-  static constexpr auto COLOR_ATTRIBUTES =
-      std::array<std::string_view, 3>{ "red", "green", "blue" };
-  const auto color_props = optionalPlyProperties(*vertex, COLOR_ATTRIBUTES);
-  if (not color_props) {
-    return std::unexpected(color_props.error());
-  }
-
-  const auto endian = header->endian;
-  const auto read_color_channel = [&data, endian](std::size_t record, const PlyProperty* prop) {
-    const auto value =
-        static_cast<float>(readPlyScalar(data, record + prop->offset, prop->type, endian));
-    return toUnorm8((prop->type == PlyType::Float32 or prop->type == PlyType::Float64) and
-                            value >= 0.F and value <= 1.F ?
-                        value :
-                        value / COLOR_MAX);
-  };
-
-  const auto read_position = [&data, &position_props, endian](std::size_t record) {
-    const auto read = [&](std::size_t axis) {
-      const auto* const prop = position_props.at(axis);
-      return readPlyScalar(data, record + prop->offset, prop->type, endian);
-    };
-    return Vec3d{ read(0), read(1), read(2) };
-  };
-
-  // Origin is the mean of finite positions, so positions relative to it are small enough for float
-  auto sum = Vec3d{};
-  auto num_finite = 0UZ;
-  for (auto idx = 0UZ; idx < vertex->count; ++idx) {
-    const auto pos = read_position(offset + (idx * vertex->stride));
-    if (std::isfinite(pos(0)) and std::isfinite(pos(1)) and std::isfinite(pos(2))) {
-      sum = sum + pos;
-      ++num_finite;
-    }
-  }
-  const auto origin = (num_finite == 0) ? Vec3d{} : sum / static_cast<double>(num_finite);
-
-  auto splats = std::vector<Splat>{};
-  splats.reserve(vertex->count);
-  auto values = std::array<float, GAUSSIAN_ATTRIBUTES.size()>{};
-  for (auto idx = 0UZ; idx < vertex->count; ++idx) {
-    const auto record = offset + (idx * vertex->stride);
-    const auto relative = read_position(record) - origin;
-    const auto position = Vec3{ relative(0), relative(1), relative(2) };
-
-    if (not is_gaussian) {
-      const auto color = (not color_props->has_value()) ?
-                             std::array<std::uint8_t, 3>{ 255, 255, 255 } :
-                             std::array{
-                               read_color_channel(record, color_props->value().at(0)),
-                               read_color_channel(record, color_props->value().at(1)),
-                               read_color_channel(record, color_props->value().at(2)),
-                             };
-      splats.push_back({
-          .position = position,
-          .scale = Vec3{},
-          .rotation = Quat{},
-          .color = { .r = color.at(0), .g = color.at(1), .b = color.at(2), .a = COLOR_MAX_U8 },
-      });
-      continue;
-    }
-
-    for (auto i = 0UZ; i < gaussian_props->value().size(); ++i) {
-      const auto* const prop = gaussian_props->value().at(i);
-      values.at(i) =
-          static_cast<float>(readPlyScalar(data, record + prop->offset, prop->type, endian));
-    }
-    // Training optimises unconstrained numbers. The PLY stores those raw values, and each one is
-    // mapped into its valid range here, exactly as the training code does when rendering:
-    // - scale: stored as log(σ), so σ = exp(value) is always positive
-    // - opacity: stored as a logit, so α = sigmoid(value) is always in (0, 1)
-    // - rotation: any non-zero quaternion, normalised to a unit quaternion
-    // - colour: zeroth-order spherical harmonic coefficient. The view-independent colour is
-    //   SH_C0·f_dc, offset by 0.5 so that a zero coefficient is mid-grey.
-    // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers,cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
-    splats.push_back({
-        .position = position,
-        .scale = Vec3{ std::exp(values[4]), std::exp(values[5]), std::exp(values[6]) },
-        // the PLY stores quaternion components in w, x, y, z order
-        .rotation =
-            normalize(Quat{ .x = values[8], .y = values[9], .z = values[10], .w = values[7] }),
-        .color = { .r = toUnorm8(0.5F + (SH_C0 * values[0])),
-                   .g = toUnorm8(0.5F + (SH_C0 * values[1])),
-                   .b = toUnorm8(0.5F + (SH_C0 * values[2])),
-                   .a = toUnorm8(sigmoid(values[3])),
-        },
-    });
-    // NOLINTEND(cppcoreguidelines-avoid-magic-numbers,cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
-  }
-  return Scene{ .origin = origin, .splats = std::move(splats) };
+  return decodePlyVertices(data, offset, *vertex, header->endian);
 }
 
 //-------------------------------------------------------------------------------------------------
