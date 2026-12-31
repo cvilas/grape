@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.4.0](https://github.com/cvilas/grape/compare/v1.3.0...v1.4.0) (2026-12-31)
+
+
+### Features
+
+* **gbs:** adds a tool to compare benchmarks between commits ([77cd263](https://github.com/cvilas/grape/commit/77cd26390fb1334a086e6bf950d8d5fad939dac2))
+
+
+### Bug Fixes
+
+* **rpi:** corrects and simplifies the Sense HAT drivers ([50afce0](https://github.com/cvilas/grape/commit/50afce0ad1a55d95a88c594b60e2523078e4c5aa))
+
 ## [1.3.0](https://github.com/cvilas/grape/compare/v1.2.0...v1.3.0) (2026-12-30)
 
 
