@@ -12,8 +12,8 @@ Interactive viewer for 3D gaussian splat scenes and binary PLY point clouds.
 ## Usage
 
 ```bash
-grape_splat_view --file=modules/splat/models/hornedlizard.splat
-grape_splat_view --file=modules/splat/models/sample-point-cloud-100k-binary.ply --up=y
+grape_splat_view --file=modules/graphics/splat/models/hornedlizard.splat
+grape_splat_view --file=modules/graphics/splat/models/sample-point-cloud-100k-binary.ply --up=y
 ```
 
 Point clouds are drawn as opaque single-pixel points with a depth test; see [file formats](./docs/file_formats.md) for supported PLY
@@ -24,6 +24,16 @@ Option | Default | Description
 `file` | -       | Scene file (`.splat`, Gaussian PLY, or point-cloud PLY)
 `up`   | `-y`    | World axis shown as screen-up (`x`, `-x`, `y`, `-y`, `z`, `-z`). Captured gaussian scenes often use y-down (RDF); point clouds may use a different convention
 `fov`  | `50`    | Initial vertical field of view (degrees, 1 to 150). View all places the camera to fit the subject, so its size on screen is the same at any FOV; only the perspective changes. Use `Ctrl` + scroll to zoom
+
+## Benchmarks
+
+```bash
+grape_splat_bench                             # generated scenes
+grape_splat_bench <file>...                   # scene files
+gbs/tools/compare_bench.sh splat [<commit>]   # compare the working tree with a commit
+```
+
+No display is needed.
 
 ## Controls
 

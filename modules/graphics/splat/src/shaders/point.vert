@@ -16,7 +16,7 @@
 
 #version 450
 
-// One point. Layout must match GpuPoint in viewer.cpp
+// One point. Layout must match GpuPoint in renderer.cpp
 struct GpuPoint {
   vec3 position;  // world frame
   uint rgba;      // packed RGBA8, R in least significant byte

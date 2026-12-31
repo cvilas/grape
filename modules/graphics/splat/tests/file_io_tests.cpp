@@ -7,17 +7,21 @@
 #include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <numbers>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "catch2/catch_approx.hpp"
 #include "catch2/catch_test_macros.hpp"
+#include "catch2/generators/catch_generators.hpp"
 #include "grape/splat/file_io.h"
 #include "grape/splat/splat.h"
 
@@ -37,8 +41,12 @@ auto toBytes(std::string_view text) -> std::vector<std::byte> {
 
 //-------------------------------------------------------------------------------------------------
 template <typename T>
-void append(std::vector<std::byte>& data, const T& value) {
-  const auto bytes = std::as_bytes(std::span{ &value, 1 });
+void append(std::vector<std::byte>& data, const T& value,
+            std::endian endian = std::endian::native) {
+  auto bytes = std::bit_cast<std::array<std::byte, sizeof(T)>>(value);
+  if (endian != std::endian::native) {
+    std::ranges::reverse(bytes);
+  }
   data.insert(data.end(), bytes.begin(), bytes.end());
 }
 
@@ -53,15 +61,6 @@ auto splatRecord(const std::array<float, 3>& position, const std::array<float, 3
   append(data, rgba);
   append(data, rotation);
   return data;
-}
-
-//-------------------------------------------------------------------------------------------------
-/// Append value to data in big-endian byte order
-template <typename T>
-void appendBigEndian(std::vector<std::byte>& data, const T& value) {
-  auto bytes = std::bit_cast<std::array<std::byte, sizeof(T)>>(value);
-  std::ranges::reverse(bytes);
-  data.insert(data.end(), bytes.begin(), bytes.end());
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -122,46 +121,10 @@ TEST_CASE("PLY decoder reads 3DGS training output", "[file_io]") {
     append(data, std::uint8_t{ 42 });
   };
   // x, y, z, nx, ny, nz, f_dc_0..2, f_rest_0, opacity, scale_0..2, rot_0..3 (w x y z, unnormalised)
-  write_vertex({
-      1.F,
-      2.F,
-      3.F,
-      0.F,
-      0.F,
-      0.F,
-      0.F,
-      1.77F,
-      -1.77F,
-      9.F,
-      0.F,
-      0.F,
-      -1.F,
-      1.F,
-      2.F,
-      0.F,
-      0.F,
-      0.F,
-  });
-  write_vertex({
-      -1.F,
-      0.F,
-      0.F,
-      0.F,
-      0.F,
-      0.F,
-      0.F,
-      0.F,
-      0.F,
-      0.F,
-      10.F,
-      -2.F,
-      -2.F,
-      -2.F,
-      0.F,
-      0.F,
-      0.F,
-      3.F,
-  });
+  // clang-format off
+  write_vertex({ 1.F, 2.F, 3.F, 0.F, 0.F, 0.F, 0.F, 1.77F, -1.77F, 9.F, 0.F, 0.F, -1.F, 1.F, 2.F, 0.F, 0.F, 0.F });
+  write_vertex({ -1.F, 0.F, 0.F, 0.F, 0.F, 0.F, 0.F, 0.F, 0.F, 0.F, 10.F, -2.F, -2.F, -2.F, 0.F, 0.F, 0.F, 3.F });
+  // clang-format on
 
   const auto decoded = grape::splat::decodePly(data);
   REQUIRE(decoded.has_value());
@@ -186,59 +149,64 @@ TEST_CASE("PLY decoder reads 3DGS training output", "[file_io]") {
 }
 
 //-------------------------------------------------------------------------------------------------
-TEST_CASE("PLY decoder reads point clouds", "[file_io]") {
-  auto data = toBytes("ply\n"
-                      "format binary_little_endian 1.0\n"
-                      "element vertex 2\n"
-                      "property float x\nproperty float y\nproperty float z\n"
-                      "property uchar red\nproperty uchar green\nproperty uchar blue\n"
-                      "end_header\n");
-  append(data, std::array{
-                   1.F,
-                   2.F,
-                   3.F,
-               });
+TEST_CASE("PLY decoder reads point clouds in either byte order", "[file_io]") {
+  const auto endian = GENERATE(std::endian::little, std::endian::big);
+  auto data = toBytes(std::format("ply\n"
+                                  "format binary_{}_endian 1.0\n"
+                                  "element vertex 2\n"
+                                  "property double x\nproperty double y\nproperty float z\n"
+                                  "property uchar red\nproperty uchar green\nproperty uchar blue\n"
+                                  "end_header\n",
+                                  (endian == std::endian::little) ? "little" : "big"));
+  append(data, 1.0, endian);
+  append(data, 2.0, endian);
+  append(data, 3.F, endian);
   append(data, std::array<std::uint8_t, 3>{ 10, 20, 30 });
-  append(data, std::array{
-                   -1.F,
-                   0.F,
-                   0.5F,
-               });
+  append(data, -1.0, endian);
+  append(data, 0.0, endian);
+  append(data, 1.F, endian);
   append(data, std::array<std::uint8_t, 3>{ 255, 128, 0 });
-
-  const auto decoded = grape::splat::decodePly(data);
-  REQUIRE(decoded.has_value());
-  REQUIRE(decoded->splats.size() == 2);
-  CHECK(decoded->origin == Vec3d{ 0., 1., 1.75 });
-  CHECK(decoded->splats.at(0).position == Vec3{ 1.F, 1.F, 1.25F });
-  CHECK(decoded->splats.at(0).scale == Vec3{});
-  CHECK(decoded->splats.at(0).color == grape::splat::Rgba{ 10, 20, 30, 255 });
-  CHECK(decoded->splats.at(1).color == grape::splat::Rgba{ 255, 128, 0, 255 });
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("PLY decoder reads big-endian files", "[file_io]") {
-  auto data = toBytes("ply\n"
-                      "format binary_big_endian 1.0\n"
-                      "element vertex 2\n"
-                      "property double x\nproperty double y\nproperty float z\n"
-                      "property uchar red\nproperty uchar green\nproperty uchar blue\n"
-                      "end_header\n");
-  appendBigEndian(data, 1.0);
-  appendBigEndian(data, 2.0);
-  appendBigEndian(data, 3.F);
-  append(data, std::array<std::uint8_t, 3>{ 10, 20, 30 });
-  appendBigEndian(data, -1.0);
-  appendBigEndian(data, 0.0);
-  appendBigEndian(data, 1.F);
-  append(data, std::array<std::uint8_t, 3>{ 40, 50, 60 });
 
   const auto decoded = grape::splat::decodePly(data);
   REQUIRE(decoded.has_value());
   REQUIRE(decoded->splats.size() == 2);
   CHECK(decoded->origin == Vec3d{ 0., 1., 2. });
   CHECK(decoded->splats.at(0).position == Vec3{ 1.F, 1.F, 1.F });
-  CHECK(decoded->splats.at(1).color == grape::splat::Rgba{ 40, 50, 60, 255 });
+  CHECK(decoded->splats.at(0).scale == Vec3{});
+  CHECK(decoded->splats.at(0).color == grape::splat::Rgba{ 10, 20, 30, 255 });
+  CHECK(decoded->splats.at(1).color == grape::splat::Rgba{ 255, 128, 0, 255 });
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("PLY decoder reads every record of large files", "[file_io]") {
+  const auto endian = GENERATE(std::endian::little, std::endian::big);
+  static constexpr auto COUNT = 1000;  // spans several decode chunks, with a partial last one
+  auto data = toBytes(std::format("ply\n"
+                                  "format binary_{}_endian 1.0\n"
+                                  "element vertex {}\n"
+                                  "property double x\nproperty float y\nproperty short z\n"
+                                  "property uchar red\nproperty uchar green\nproperty uchar blue\n"
+                                  "end_header\n",
+                                  (endian == std::endian::little) ? "little" : "big", COUNT));
+  for (auto i = 0; i < COUNT; ++i) {
+    append(data, static_cast<double>(i), endian);
+    append(data, static_cast<float>(-i), endian);
+    append(data, static_cast<std::int16_t>(2 * i), endian);
+    append(data, std::array<std::uint8_t, 3>{ static_cast<std::uint8_t>(i), 1, 2 });
+  }
+
+  const auto decoded = grape::splat::decodePly(data);
+  REQUIRE(decoded.has_value());
+  REQUIRE(decoded->splats.size() == COUNT);
+  const auto mean = (COUNT - 1) / 2.;
+  CHECK(decoded->origin == Vec3d{ mean, -mean, 2. * mean });
+  for (auto i = 0UZ; i < decoded->splats.size(); ++i) {
+    const auto& splat = decoded->splats.at(i);
+    const auto expected = static_cast<double>(i) - mean;
+    CHECK(splat.position == Vec3{ static_cast<float>(expected), static_cast<float>(-expected),
+                                  static_cast<float>(2. * expected) });
+    CHECK(splat.color == grape::splat::Rgba{ static_cast<std::uint8_t>(i), 1, 2, 255 });
+  }
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -283,58 +251,35 @@ TEST_CASE("PLY decoder excludes non-finite positions from the origin", "[file_io
 
 //-------------------------------------------------------------------------------------------------
 TEST_CASE("PLY decoder rejects unsupported or malformed input", "[file_io]") {
-  const auto header = [](std::string_view format, std::string_view properties) {
-    return toBytes(std::string("ply\nformat ") + std::string(format) + " 1.0\nelement vertex 1\n" +
-                   std::string(properties) + "end_header\n");
+  static constexpr auto FORMAT = "ply\nformat binary_little_endian 1.0\n";
+  const auto vertex = [](std::size_t count, const std::vector<std::string_view>& names) {
+    auto text = std::format("{}element vertex {}\n", FORMAT, count);
+    for (const auto name : names) {
+      text += std::format("property uchar {}\n", name);
+    }
+    return text + "end_header\n";
   };
-  static constexpr auto ALL_PROPERTIES =
-      "property float x\nproperty float y\nproperty float z\n"
-      "property float f_dc_0\nproperty float f_dc_1\nproperty float f_dc_2\n"
-      "property float opacity\n"
-      "property float scale_0\nproperty float scale_1\nproperty float scale_2\n"
-      "property float rot_0\nproperty float rot_1\nproperty float rot_2\nproperty float rot_3\n";
-
-  SECTION("valid header, missing data") {
-    CHECK_FALSE(grape::splat::decodePly(header("binary_little_endian", ALL_PROPERTIES)));
-  }
-  SECTION("ascii format") {
-    auto data = header("ascii", ALL_PROPERTIES);
-    data.resize(data.size() + (14 * sizeof(float)));
-    CHECK_FALSE(grape::splat::decodePly(data));
-  }
-  SECTION("missing attribute") {
-    auto data = header("binary_little_endian", "property float x\n");
-    data.resize(data.size() + sizeof(float));
+  // Header, and part of the expected error
+  const auto cases = std::vector<std::pair<std::string, std::string_view>>{
+    { "hello\nworld\n", "'ply' signature" },
+    { FORMAT, "'end_header'" },
+    { "ply\nformat ascii 1.0\nend_header\n", "Only binary" },
+    { std::format("{}end_header\n", FORMAT), "'vertex'" },
+    { std::format("{}element vertex 1\nproperty half x\nend_header\n", FORMAT), "type 'half'" },
+    { vertex(1, { "x" }), "'y'" },
+    { vertex(1, { "x", "y", "z", "opacity" }), "'f_dc_0'" },
+    { vertex(1, { "x", "y", "z", "red" }), "'green'" },
+    { vertex(2, { "x", "y", "z" }), "truncated" },
+    // The size in bytes wraps around to 0
+    { vertex(1UZ << 62U, { "x", "y", "z", "a" }), "truncated" },
+  };
+  for (const auto& [header, error] : cases) {
+    CAPTURE(header);
+    auto data = toBytes(header);
+    data.resize(data.size() + 4);  // one record
     const auto result = grape::splat::decodePly(data);
     REQUIRE_FALSE(result);
-    CHECK(result.error().contains("'y'"));
-  }
-  SECTION("partial gaussian attributes") {
-    auto data =
-        header("binary_little_endian", "property float x\nproperty float y\nproperty float z\n"
-                                       "property float opacity\n");
-    data.resize(data.size() + (4 * sizeof(float)));
-    const auto result = grape::splat::decodePly(data);
-    REQUIRE_FALSE(result);
-    CHECK(result.error().contains("'f_dc_0'"));
-  }
-  SECTION("partial point colours") {
-    auto data =
-        header("binary_little_endian", "property float x\nproperty float y\nproperty float z\n"
-                                       "property uchar red\n");
-    data.resize(data.size() + (3 * sizeof(float)) + sizeof(std::uint8_t));
-    const auto result = grape::splat::decodePly(data);
-    REQUIRE_FALSE(result);
-    CHECK(result.error().contains("'green'"));
-  }
-  SECTION("not a PLY file") {
-    CHECK_FALSE(grape::splat::decodePly(toBytes("hello\nworld\n")));
-  }
-  SECTION("no end of header") {
-    CHECK_FALSE(grape::splat::decodePly(toBytes("ply\nformat binary_little_endian 1.0\n")));
-  }
-  SECTION("unknown type") {
-    CHECK_FALSE(grape::splat::decodePly(header("binary_little_endian", "property half x\n")));
+    CHECK(result.error().contains(error));
   }
 }
 

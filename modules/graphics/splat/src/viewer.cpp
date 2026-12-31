@@ -5,7 +5,7 @@
 // Window, input handling and camera control for the splat viewer. Drawing is in renderer.cpp.
 //
 // Frames are drawn only when something changes. While idle, the event loop sleeps until the next
-// event; the depth sorter wakes it with an event when a new draw order is ready.
+// event.
 
 #include "grape/splat/viewer.h"
 
@@ -20,7 +20,6 @@
 #include <span>
 #include <utility>
 
-#include <SDL3/SDL_error.h>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_gpu.h>
 #include <SDL3/SDL_keyboard.h>
@@ -30,7 +29,6 @@
 #include <SDL3/SDL_video.h>
 
 #include "gpu.h"
-#include "grape/exception.h"
 #include "renderer.h"
 
 namespace {
@@ -92,11 +90,10 @@ struct Viewer::Impl {
   Config config;
   gpu::SdlVideo sdl_video;
   std::unique_ptr<SDL_Window, void (*)(SDL_Window*)> window{ nullptr, SDL_DestroyWindow };
-  std::uint32_t sort_result_event{ 0 };  // SDL event pushed when a new draw order is ready
   std::unique_ptr<Renderer> renderer;
   bool dirty{ true };  // Something changed since the last frame was drawn
 
-  std::shared_ptr<const std::vector<Vec3>> positions;  // Splat centres, for sorting and picking
+  std::vector<Vec3> positions;      // Splat centres, for sorting and picking
   std::vector<float> pick_extents;  // Largest scale of each splat, or UNPICKABLE if too
                                     // transparent. Empty for point clouds: points are opaque with
                                     // zero scale.
@@ -142,27 +139,20 @@ auto Viewer::Impl::dragMode(SDL_MouseButtonFlags buttons, SDL_Keymod mods) -> Dr
 Viewer::Impl::Impl(const Config& cfg) : config(cfg), camera(cfg.fov_y), home(cfg.fov_y) {
   window.reset(SDL_CreateWindow(config.title.c_str(), config.width, config.height,
                                 SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY));
-  if (window == nullptr) {
-    panic(std::format("SDL_CreateWindow: {}", SDL_GetError()));
-  }
-  sort_result_event = SDL_RegisterEvents(1);
-  if (sort_result_event == 0) {
-    panic(std::format("SDL_RegisterEvents: {}", SDL_GetError()));
-  }
-  renderer = std::make_unique<Renderer>(window.get(), [type = sort_result_event] {
-    auto event = SDL_Event{};
-    event.type = type;
-    std::ignore = SDL_PushEvent(&event);
-  });
+  gpu::check(window.get(), "SDL_CreateWindow");
+  renderer = std::make_unique<Renderer>(window.get());
   setScene({});
 }
 
 //-------------------------------------------------------------------------------------------------
 void Viewer::Impl::setScene(std::vector<Splat> splats) {
-  auto centres = std::vector<Vec3>(splats.size());
-  std::ranges::transform(splats, centres.begin(), &Splat::position);
-  positions = std::make_shared<const std::vector<Vec3>>(std::move(centres));
-  bounds = computeBounds(*positions);
+  std::erase_if(splats, [](const Splat& splat) {
+    const auto& pos = splat.position;
+    return not(std::isfinite(pos(0)) and std::isfinite(pos(1)) and std::isfinite(pos(2)));
+  });
+  positions.resize(splats.size());
+  std::ranges::transform(splats, positions.begin(), &Splat::position);
+  bounds = computeBounds(positions);
   pick_extents = {};
   if (not isPointCloud(splats)) {
     pick_extents.resize(splats.size());
@@ -172,7 +162,7 @@ void Viewer::Impl::setScene(std::vector<Splat> splats) {
                  std::max({ splat.scale(0), splat.scale(1), splat.scale(2) });
     });
   }
-  renderer->setScene(splats, positions);
+  renderer->setScene(splats);
   viewAll();
   home = camera;
   dirty = true;
@@ -217,12 +207,12 @@ auto Viewer::Impl::pick(float px, float py) const -> std::optional<Vec3> {
 
   auto best = std::optional<Vec3>{};
   auto best_depth = std::numeric_limits<float>::max();
-  for (auto i = 0UZ; i < positions->size(); ++i) {
+  for (auto i = 0UZ; i < positions.size(); ++i) {
     const auto extent = pick_extents.empty() ? 0.F : pick_extents.at(i);
     if (extent < 0.F) {
       continue;
     }
-    const auto& position = positions->at(i);
+    const auto& position = positions.at(i);
     const auto pt = transformPoint(view, position);
     const auto depth = -pt(2);
     if (depth <= 0.F or depth >= best_depth) {
@@ -241,11 +231,6 @@ auto Viewer::Impl::pick(float px, float py) const -> std::optional<Vec3> {
 
 //-------------------------------------------------------------------------------------------------
 void Viewer::Impl::handleEvent(const SDL_Event& event) {
-  if (event.type == sort_result_event or
-      (event.type >= SDL_EVENT_WINDOW_FIRST and event.type <= SDL_EVENT_WINDOW_LAST)) {
-    dirty = true;
-    return;
-  }
   // Pointer motion without a drag changes nothing on screen. Other input may.
   const auto is_fps_toggle = (event.type == SDL_EVENT_KEY_DOWN) and (event.key.key == SDLK_F);
   dirty = dirty or (event.type != SDL_EVENT_MOUSE_MOTION and not is_fps_toggle) or
@@ -368,11 +353,8 @@ void Viewer::Impl::onKey(const SDL_KeyboardEvent& event) {
 void Viewer::Impl::toggleFps() {
   show_fps = not show_fps;
   fps_frame_count = 0;
-  fps_sample_start = {};
   const auto title = show_fps ? std::format("{} | FPS: --", config.title) : config.title;
-  if (not SDL_SetWindowTitle(window.get(), title.c_str())) {
-    panic(std::format("SDL_SetWindowTitle: {}", SDL_GetError()));
-  }
+  gpu::check(SDL_SetWindowTitle(window.get(), title.c_str()), "SDL_SetWindowTitle");
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -387,10 +369,8 @@ void Viewer::Impl::reportFrame(std::chrono::steady_clock::time_point now) {
   }
   const auto seconds = std::chrono::duration<double>(elapsed).count();
   const auto fps = static_cast<double>(fps_frame_count) / seconds;
-  if (not SDL_SetWindowTitle(window.get(),
-                             std::format("{} | FPS: {:.1f}", config.title, fps).c_str())) {
-    panic(std::format("SDL_SetWindowTitle: {}", SDL_GetError()));
-  }
+  const auto title = std::format("{} | FPS: {:.1f}", config.title, fps);
+  gpu::check(SDL_SetWindowTitle(window.get(), title.c_str()), "SDL_SetWindowTitle");
   fps_frame_count = 0;
 }
 
@@ -411,7 +391,6 @@ auto Viewer::Impl::isSpinning() const -> bool {
 
 //-------------------------------------------------------------------------------------------------
 auto Viewer::Impl::isIdle() const -> bool {
-  // A pending sort result arrives as an event, so it need not be polled for
   return not dirty and not isSpinning();
 }
 
@@ -420,8 +399,11 @@ void Viewer::Impl::render() {
   const auto now = std::chrono::steady_clock::now();
   updateSpin(std::chrono::duration<double>(now - last_frame_time).count());
   last_frame_time = now;
-  const auto rendered = renderer->render(camera, std::exchange(dirty, false) or isSpinning());
-  if (show_fps and rendered) {
+  if (isIdle()) {
+    return;
+  }
+  dirty = false;
+  if (renderer->render(camera, positions) and show_fps) {
     reportFrame(now);
   }
 }

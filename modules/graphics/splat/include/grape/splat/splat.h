@@ -4,7 +4,9 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -34,8 +36,7 @@ struct Rgba {
 /// The covariance is not stored directly. Instead, it is defined by `scale` and `rotation`:
 /// Σ = R·S·Sᵀ·Rᵀ, where R is the rotation matrix of `rotation` and S = diag(`scale`). These are
 /// intuitive (an ellipsoid's size and orientation) and always yield a valid covariance.
-/// A point has zero scale and covariance; the renderer's screen-space low-pass filter gives it a
-/// visible, soft footprint.
+/// A point has zero scale and covariance.
 ///
 /// Only the view-independent colour is represented. Full gaussian splatting scenes also store
 /// colour that changes with viewing direction (spherical harmonics), for shiny surfaces.
@@ -54,10 +55,27 @@ struct Splat {
 using Covariance = std::array<float, 6>;  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
 
 /// @return 3D covariance matrix Σ = R·S·Sᵀ·Rᵀ of the gaussian
-[[nodiscard]] auto covariance(const Splat& splat) -> Covariance;
+[[nodiscard]] constexpr auto covariance(const Splat& splat) -> Covariance {
+  // Σ = R·S·Sᵀ·Rᵀ = M·Mᵀ, with M = R·S.
+  //
+  // Read right to left, this says: start with a unit sphere, stretch it along the local axes by
+  // the standard deviations in S, then rotate it by R. The product of a matrix with its own
+  // transpose is always symmetric and positive semi-definite, which is exactly what a covariance
+  // must be. That is why splats store (scale, rotation) rather than Σ directly.
+  auto mat = rotationOf(splat.rotation);
+  for (auto col = 0UZ; col < 3UZ; ++col) {
+    for (auto row = 0UZ; row < 3UZ; ++row) {
+      mat(row, col) *= splat.scale(col);  // S is diagonal, so R·S scales the columns of R
+    }
+  }
+  const auto sigma = mat * linalg::transpose(mat);
+  return { sigma(0, 0), sigma(0, 1), sigma(0, 2), sigma(1, 1), sigma(1, 2), sigma(2, 2) };
+}
 
 /// @return true if the scene is a point cloud: every splat has zero scale
-[[nodiscard]] auto isPointCloud(std::span<const Splat> splats) -> bool;
+[[nodiscard]] constexpr auto isPointCloud(std::span<const Splat> splats) -> bool {
+  return std::ranges::all_of(splats, [](const Splat& splat) { return splat.scale == Vec3{}; });
+}
 
 //=================================================================================================
 /// A bounding sphere
@@ -66,20 +84,13 @@ struct Sphere {
   float radius{ 0.F };
 };
 
-/// Default fraction of splats enclosed by computeBounds(). The median frames the subject of typical
-/// captured scenes, where a large fraction of splats is distant background.
-static constexpr auto DEFAULT_BOUNDS_PERCENTILE = 0.5F;
-
 /// Compute a bounding sphere for the main subject of a scene.
 ///
 /// Captured scenes usually contain a sparse cloud of far-away 'background' gaussians. A
 /// conventional bounding sphere would therefore be too large to frame the subject. Instead, the
-/// centre is the per-axis median of positions and the radius is the given percentile of distances
-/// from that centre.
-/// @param positions Splat centres
-/// @param percentile Fraction of splats in [0, 1] to enclose in the sphere
+/// centre is the per-axis median of positions and the radius is the median distance from it.
+/// @param positions Splat centres. Must be finite.
 /// @return Bounding sphere. Zero radius for empty scenes.
-[[nodiscard]] auto computeBounds(std::span<const Vec3> positions,
-                                 float percentile = DEFAULT_BOUNDS_PERCENTILE) -> Sphere;
+[[nodiscard]] auto computeBounds(std::span<const Vec3> positions) -> Sphere;
 
 }  // namespace grape::splat

@@ -18,14 +18,11 @@
 
 #version 450
 
-// One splat. Layout must match GpuSplat in viewer.cpp
+// One splat. Layout must match GpuSplat in renderer.cpp
 struct GpuSplat {
-  vec3 position;  // world frame
-  uint rgba;      // packed RGBA8, R in least significant byte
-  vec3 cov_a;     // 3D covariance Σ (symmetric): xx, xy, xz
-  float pad0;
-  vec3 cov_b;     // yy, yz, zz
-  float pad1;
+  float position[3];    // world frame
+  uint rgba;            // packed RGBA8, R in least significant byte
+  float covariance[6];  // 3D covariance Σ (symmetric): xx, xy, xz, yy, yz, zz
 };
 
 layout(std430, set = 0, binding = 0) readonly buffer SplatBuffer {
@@ -75,7 +72,7 @@ void main() {
 
   //-----------------------------------------------------------------------------------------------
   // 1. Centre in camera space. t.z is negative in front of the camera.
-  const vec3 t = (view * vec4(s.position, 1.0)).xyz;
+  const vec3 t = (view * vec4(s.position[0], s.position[1], s.position[2], 1.0)).xyz;
   const float depth = -t.z;
   if (depth < NEAR) {
     gl_Position = CULLED;
@@ -119,9 +116,9 @@ void main() {
                       focal.x * txy.x * inv_d2, focal.y * txy.y * inv_d2, 0.0);  // column 2: ∂/∂z
   const mat3 W = mat3(view);  // rotation part of the view transform
   const mat3 T = J * W;
-  const mat3 sigma = mat3(s.cov_a.x, s.cov_a.y, s.cov_a.z,
-                          s.cov_a.y, s.cov_b.x, s.cov_b.y,
-                          s.cov_a.z, s.cov_b.y, s.cov_b.z);
+  const mat3 sigma = mat3(s.covariance[0], s.covariance[1], s.covariance[2],
+                          s.covariance[1], s.covariance[3], s.covariance[4],
+                          s.covariance[2], s.covariance[4], s.covariance[5]);
   const mat3 cov = T * sigma * transpose(T);  // top-left 2x2 is the screen-space covariance Σ'
 
   //-----------------------------------------------------------------------------------------------

@@ -9,7 +9,6 @@
 #include <format>
 #include <limits>
 
-#include <SDL3/SDL_error.h>
 #include <SDL3/SDL_init.h>
 
 #include "grape/exception.h"
@@ -24,15 +23,28 @@ auto checkedSize(std::size_t bytes) -> std::uint32_t {
   return static_cast<std::uint32_t>(bytes);
 }
 
+//-------------------------------------------------------------------------------------------------
+/// Record a copy from the start of a transfer buffer to an offset in a GPU buffer
+void recordCopy(SDL_GPUCommandBuffer* cmd, SDL_GPUTransferBuffer* transfer, SDL_GPUBuffer* buffer,
+                std::size_t offset, std::size_t size, bool cycle) {
+  const auto src = SDL_GPUTransferBufferLocation{ .transfer_buffer = transfer, .offset = 0 };
+  const auto dst = SDL_GPUBufferRegion{
+    .buffer = buffer,
+    .offset = checkedSize(offset),
+    .size = checkedSize(size),
+  };
+  auto* pass = SDL_BeginGPUCopyPass(cmd);
+  SDL_UploadToGPUBuffer(pass, &src, &dst, cycle);
+  SDL_EndGPUCopyPass(pass);
+}
+
 }  // namespace
 
 namespace grape::splat::gpu {
 
 //-------------------------------------------------------------------------------------------------
 SdlVideo::SdlVideo() {
-  if (not SDL_InitSubSystem(SDL_INIT_VIDEO)) {
-    panic(std::format("SDL_InitSubSystem: {}", SDL_GetError()));
-  }
+  check(SDL_InitSubSystem(SDL_INIT_VIDEO), "SDL_InitSubSystem");
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -41,16 +53,9 @@ SdlVideo::~SdlVideo() {
 }
 
 //-------------------------------------------------------------------------------------------------
-WindowClaim::WindowClaim(SDL_GPUDevice* device, SDL_Window* window)
-  : device_(device), window_(window) {
-  if (not SDL_ClaimWindowForGPUDevice(device_, window_)) {
-    panic(std::format("SDL_ClaimWindowForGPUDevice: {}", SDL_GetError()));
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
-WindowClaim::~WindowClaim() {
-  SDL_ReleaseWindowFromGPUDevice(device_, window_);
+auto claimWindow(SDL_GPUDevice* device, SDL_Window* window) -> WindowClaim {
+  check(SDL_ClaimWindowForGPUDevice(device, window), "SDL_ClaimWindowForGPUDevice");
+  return { window, { device } };
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -71,11 +76,7 @@ auto createShader(SDL_GPUDevice* device, std::span<const std::uint32_t> spirv,
     .num_uniform_buffers = num_uniform_buffers,
     .props = 0,
   };
-  auto* shader = SDL_CreateGPUShader(device, &info);
-  if (shader == nullptr) {
-    panic(std::format("SDL_CreateGPUShader: {}", SDL_GetError()));
-  }
-  return { device, shader };
+  return { check(SDL_CreateGPUShader(device, &info), "SDL_CreateGPUShader"), { device } };
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -86,11 +87,7 @@ auto createStorageBuffer(SDL_GPUDevice* device, std::size_t size_bytes) -> Buffe
     .size = checkedSize(size_bytes),
     .props = 0,
   };
-  auto* buffer = SDL_CreateGPUBuffer(device, &info);
-  if (buffer == nullptr) {
-    panic(std::format("SDL_CreateGPUBuffer: {}", SDL_GetError()));
-  }
-  return { device, buffer };
+  return { check(SDL_CreateGPUBuffer(device, &info), "SDL_CreateGPUBuffer"), { device } };
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -108,11 +105,7 @@ auto createDepthTexture(SDL_GPUDevice* device, SDL_GPUTextureFormat format, std:
     .sample_count = SDL_GPU_SAMPLECOUNT_1,
     .props = 0,
   };
-  auto* texture = SDL_CreateGPUTexture(device, &info);
-  if (texture == nullptr) {
-    panic(std::format("SDL_CreateGPUTexture: {}", SDL_GetError()));
-  }
-  return { device, texture };
+  return { check(SDL_CreateGPUTexture(device, &info), "SDL_CreateGPUTexture"), { device } };
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -122,11 +115,8 @@ auto createTransferBuffer(SDL_GPUDevice* device, std::size_t size_bytes) -> Tran
     .size = checkedSize(size_bytes),
     .props = 0,
   };
-  auto* buffer = SDL_CreateGPUTransferBuffer(device, &info);
-  if (buffer == nullptr) {
-    panic(std::format("SDL_CreateGPUTransferBuffer: {}", SDL_GetError()));
-  }
-  return { device, buffer };
+  return { check(SDL_CreateGPUTransferBuffer(device, &info), "SDL_CreateGPUTransferBuffer"),
+           { device } };
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -135,80 +125,35 @@ void upload(SDL_GPUDevice* device, SDL_GPUCommandBuffer* cmd, SDL_GPUTransferBuf
   // 'cycle = true' lets SDL hand out a fresh region if the GPU is still reading the previous one,
   // so that uploading every frame does not stall on frames in flight.
   static constexpr auto CYCLE = true;
-  auto* mapped = SDL_MapGPUTransferBuffer(device, transfer, CYCLE);
-  if (mapped == nullptr) {
-    panic(std::format("SDL_MapGPUTransferBuffer: {}", SDL_GetError()));
-  }
+  auto* mapped =
+      check(SDL_MapGPUTransferBuffer(device, transfer, CYCLE), "SDL_MapGPUTransferBuffer");
   std::memcpy(mapped, bytes.data(), bytes.size());
   SDL_UnmapGPUTransferBuffer(device, transfer);
-
-  const auto src = SDL_GPUTransferBufferLocation{ .transfer_buffer = transfer, .offset = 0 };
-  const auto dst = SDL_GPUBufferRegion{
-    .buffer = buffer,
-    .offset = 0,
-    .size = checkedSize(bytes.size()),
-  };
-  auto* copy_pass = SDL_BeginGPUCopyPass(cmd);
-  SDL_UploadToGPUBuffer(copy_pass, &src, &dst, CYCLE);
-  SDL_EndGPUCopyPass(copy_pass);
+  recordCopy(cmd, transfer, buffer, 0, bytes.size(), CYCLE);
 }
 
 //-------------------------------------------------------------------------------------------------
 void uploadInChunks(SDL_GPUDevice* device, SDL_GPUBuffer* buffer, std::size_t size_bytes,
                     std::size_t chunk_bytes,
                     const std::function<void(std::span<std::byte>, std::size_t)>& fill) {
-  if (size_bytes == 0) {
-    return;
-  }
   // No cycling: each chunk completes before the staging buffer is reused, and chunks write
   // disjoint regions of the destination buffer.
   static constexpr auto NO_CYCLE = false;
   const auto transfer = createTransferBuffer(device, std::min(size_bytes, chunk_bytes));
   for (auto offset = 0UZ; offset < size_bytes; offset += chunk_bytes) {
     const auto len = std::min(chunk_bytes, size_bytes - offset);
-    auto* mapped = SDL_MapGPUTransferBuffer(device, transfer.get(), NO_CYCLE);
-    if (mapped == nullptr) {
-      panic(std::format("SDL_MapGPUTransferBuffer: {}", SDL_GetError()));
-    }
+    auto* mapped = check(SDL_MapGPUTransferBuffer(device, transfer.get(), NO_CYCLE),
+                         "SDL_MapGPUTransferBuffer");
     fill(std::span{ static_cast<std::byte*>(mapped), len }, offset);
     SDL_UnmapGPUTransferBuffer(device, transfer.get());
 
-    auto* cmd = acquireCommandBuffer(device);
-    const auto src =
-        SDL_GPUTransferBufferLocation{ .transfer_buffer = transfer.get(), .offset = 0 };
-    const auto dst = SDL_GPUBufferRegion{
-      .buffer = buffer,
-      .offset = checkedSize(offset),
-      .size = checkedSize(len),
-    };
-    auto* copy_pass = SDL_BeginGPUCopyPass(cmd);
-    SDL_UploadToGPUBuffer(copy_pass, &src, &dst, NO_CYCLE);
-    SDL_EndGPUCopyPass(copy_pass);
-    auto* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
-    if (fence == nullptr) {
-      panic(std::format("SDL_SubmitGPUCommandBufferAndAcquireFence: {}", SDL_GetError()));
-    }
+    auto* cmd = check(SDL_AcquireGPUCommandBuffer(device), "SDL_AcquireGPUCommandBuffer");
+    recordCopy(cmd, transfer.get(), buffer, offset, len, NO_CYCLE);
+    auto* fence = check(SDL_SubmitGPUCommandBufferAndAcquireFence(cmd),
+                        "SDL_SubmitGPUCommandBufferAndAcquireFence");
     const auto done = SDL_WaitForGPUFences(device, true, &fence, 1);
     SDL_ReleaseGPUFence(device, fence);
-    if (not done) {
-      panic(std::format("SDL_WaitForGPUFences: {}", SDL_GetError()));
-    }
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
-auto acquireCommandBuffer(SDL_GPUDevice* device) -> SDL_GPUCommandBuffer* {
-  auto* cmd = SDL_AcquireGPUCommandBuffer(device);
-  if (cmd == nullptr) {
-    panic(std::format("SDL_AcquireGPUCommandBuffer: {}", SDL_GetError()));
-  }
-  return cmd;
-}
-
-//-------------------------------------------------------------------------------------------------
-void submit(SDL_GPUCommandBuffer* cmd) {
-  if (not SDL_SubmitGPUCommandBuffer(cmd)) {
-    panic(std::format("SDL_SubmitGPUCommandBuffer: {}", SDL_GetError()));
+    check(done, "SDL_WaitForGPUFences");
   }
 }
 

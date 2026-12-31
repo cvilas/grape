@@ -8,7 +8,7 @@
 // elliptical 2D gaussian becomes the unit circular one: G = exp(-½·r²), where r = |v_offset| (r
 // is the Mahalanobis distance from the centre).
 //
-// The output colour is 'premultiplied' (rgb·alpha) to suit the blending set up in viewer.cpp:
+// The output colour is 'premultiplied' (rgb·alpha) to suit the blending set up in renderer.cpp:
 //   framebuffer = this_colour·alpha + (1 - alpha)·framebuffer
 
 #version 450

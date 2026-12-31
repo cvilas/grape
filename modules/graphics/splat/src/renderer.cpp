@@ -8,8 +8,8 @@
 //
 //   1. At load time, each splat's 3D covariance is computed once on the CPU (toGpuSplat) and the
 //      whole scene is uploaded to a GPU storage buffer in chunks. It never changes after that.
-//   2. Whenever the camera moves, a worker thread sorts the splats far-to-near (AsyncSorter). The
-//      resulting list of indices is uploaded to a second storage buffer.
+//   2. Whenever the camera moves, the splats are sorted far-to-near (DepthSorter). The resulting
+//      list of indices is uploaded to a second storage buffer.
 //   3. One instanced draw call renders a 4-vertex quad per splat, in sorted order. The vertex
 //      shader (shaders/splat.vert) projects the 3D gaussian to a 2D ellipse on screen and sizes
 //      the quad to cover it. The fragment shader (shaders/splat.frag) evaluates the gaussian at
@@ -58,13 +58,10 @@ using grape::splat::Splat;
 /// that is what projection needs (see covariance()). It is symmetric, so 6 numbers suffice.
 struct GpuSplat {
   std::array<float, 3> position{};
-  std::uint32_t rgba{ 0 };       // RGBA8 packed, R in the least significant byte
-  std::array<float, 3> cov_a{};  // Σxx, Σxy, Σxz
-  float pad0{ 0.F };             // std430 aligns vec3 to 16 bytes
-  std::array<float, 3> cov_b{};  // Σyy, Σyz, Σzz
-  float pad1{ 0.F };
+  std::uint32_t rgba{ 0 };  // RGBA8 packed, R in the least significant byte
+  grape::splat::Covariance covariance{};
 };
-static_assert(sizeof(GpuSplat) == 48);  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+static_assert(sizeof(GpuSplat) == 40);  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
 
 //-------------------------------------------------------------------------------------------------
 /// One point (a splat of zero scale), as shaders/point.vert sees it
@@ -85,7 +82,7 @@ static_assert(sizeof(CameraUniforms) == 80);  // NOLINT(cppcoreguidelines-avoid-
 
 //-------------------------------------------------------------------------------------------------
 /// @return Colour packed as RGBA8, R in the least significant byte
-auto packRgba(const grape::splat::Rgba& color) -> std::uint32_t {
+constexpr auto packRgba(const grape::splat::Rgba& color) -> std::uint32_t {
   // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
   return static_cast<std::uint32_t>(color.r) | (static_cast<std::uint32_t>(color.g) << 8U) |
          (static_cast<std::uint32_t>(color.b) << 16U) |
@@ -94,7 +91,7 @@ auto packRgba(const grape::splat::Rgba& color) -> std::uint32_t {
 }
 
 //-------------------------------------------------------------------------------------------------
-auto toGpuPoint(const Splat& splat) -> GpuPoint {
+constexpr auto toGpuPoint(const Splat& splat) -> GpuPoint {
   return {
     .position = { splat.position(0), splat.position(1), splat.position(2) },
     .rgba = packRgba(splat.color),
@@ -102,18 +99,12 @@ auto toGpuPoint(const Splat& splat) -> GpuPoint {
 }
 
 //-------------------------------------------------------------------------------------------------
-auto toGpuSplat(const Splat& splat) -> GpuSplat {
-  const auto cov = covariance(splat);
-  // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
+constexpr auto toGpuSplat(const Splat& splat) -> GpuSplat {
   return {
     .position = { splat.position(0), splat.position(1), splat.position(2) },
     .rgba = packRgba(splat.color),
-    .cov_a = { cov.at(0), cov.at(1), cov.at(2) },
-    .pad0 = 0.F,
-    .cov_b = { cov.at(3), cov.at(4), cov.at(5) },
-    .pad1 = 0.F,
+    .covariance = covariance(splat),
   };
-  // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -140,9 +131,10 @@ auto uploadScene(SDL_GPUDevice* device, std::span<const Splat> splats,
 //-------------------------------------------------------------------------------------------------
 /// Create the pipeline for gaussians (blended, in sorted order) or, given a depth buffer format,
 /// for points (opaque, depth tested)
-auto createPipeline(SDL_GPUDevice* device GRAPE_LIFETIMEBOUND, SDL_Window* window,
+auto createPipeline(SDL_GPUDevice* device, SDL_Window* window,
                     std::optional<SDL_GPUTextureFormat> depth_format)
     -> grape::splat::gpu::Pipeline {
+  using grape::splat::gpu::check;
   using grape::splat::gpu::createShader;
   const auto is_opaque = depth_format.has_value();
   // Vertex shader reads storage buffers (splats and order, or points) and 1 uniform buffer (camera)
@@ -191,11 +183,8 @@ auto createPipeline(SDL_GPUDevice* device GRAPE_LIFETIMEBOUND, SDL_Window* windo
     info.target_info.has_depth_stencil_target = true;
   }
 
-  auto* pipeline = SDL_CreateGPUGraphicsPipeline(device, &info);
-  if (pipeline == nullptr) {
-    grape::panic(std::format("SDL_CreateGPUGraphicsPipeline: {}", SDL_GetError()));
-  }
-  return { device, pipeline };
+  return { check(SDL_CreateGPUGraphicsPipeline(device, &info), "SDL_CreateGPUGraphicsPipeline"),
+           { device } };
 }
 
 }  // namespace
@@ -203,19 +192,16 @@ auto createPipeline(SDL_GPUDevice* device GRAPE_LIFETIMEBOUND, SDL_Window* windo
 namespace grape::splat {
 
 //-------------------------------------------------------------------------------------------------
-Renderer::Renderer(SDL_Window* window, AsyncSorter::ResultCallback&& on_sort_result)
-  : window_(window), on_sort_result_(std::move(on_sort_result)) {
+Renderer::Renderer(SDL_Window* window) : window_(window) {
   static constexpr auto DEBUG_MODE = false;
   // NOLINTNEXTLINE(bugprone-signed-bitwise) - SDL flag macro
   device_.reset(SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, DEBUG_MODE, nullptr));
   if (device_ == nullptr) {
     panic(std::format("SDL_CreateGPUDevice (SPIR-V/Vulkan required): {}", SDL_GetError()));
   }
-  claim_ = std::make_unique<gpu::WindowClaim>(device_.get(), window_);
+  claim_ = gpu::claimWindow(device_.get(), window_);
   // Render at most one frame ahead of the display, for least lag between input and image
-  if (not SDL_SetGPUAllowedFramesInFlight(device_.get(), 1)) {
-    panic(std::format("SDL_SetGPUAllowedFramesInFlight: {}", SDL_GetError()));
-  }
+  gpu::check(SDL_SetGPUAllowedFramesInFlight(device_.get(), 1), "SDL_SetGPUAllowedFramesInFlight");
   depth_format_ = SDL_GPUTextureSupportsFormat(device_.get(), SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
                                                SDL_GPU_TEXTURETYPE_2D,
                                                // NOLINTNEXTLINE(bugprone-signed-bitwise)
@@ -230,10 +216,8 @@ Renderer::Renderer(SDL_Window* window, AsyncSorter::ResultCallback&& on_sort_res
 Renderer::~Renderer() = default;
 
 //-------------------------------------------------------------------------------------------------
-void Renderer::setScene(std::span<const Splat> splats,
-                        std::shared_ptr<const std::vector<Vec3>> positions) {
-  sorter_.reset();
-  requested_view_.reset();
+void Renderer::setScene(std::span<const Splat> splats) {
+  sorted_view_.reset();
   draw_count_ = 0;
   splat_buffer_.reset();
   order_buffer_.reset();
@@ -254,34 +238,22 @@ void Renderer::setScene(std::span<const Splat> splats,
   const auto order_size = splats.size() * sizeof(std::uint32_t);
   order_buffer_ = gpu::createStorageBuffer(device_.get(), order_size);
   order_transfer_ = gpu::createTransferBuffer(device_.get(), order_size);
-  sorter_ = std::make_unique<AsyncSorter>(std::move(positions),
-                                          AsyncSorter::ResultCallback{ on_sort_result_ });
 }
 
 //-------------------------------------------------------------------------------------------------
-auto Renderer::render(const ExaminerCamera& camera, bool view_changed) -> bool {
-  // Ask for a re-sort when the view changes, and collect the result when it is ready. Until then,
-  // keep drawing with the previous order. It is slightly stale during fast motion, but the error
-  // is rarely visible.
+auto Renderer::render(const ExaminerCamera& camera, std::span<const Vec3> positions) -> bool {
   const auto view = camera.viewMatrix();
-  if (sorter_ != nullptr and requested_view_ != view) {
-    sorter_->request(view);
-    requested_view_ = view;
-  }
-  const auto has_new_order = (sorter_ != nullptr) and sorter_->hasResult();
-  if (not view_changed and not has_new_order) {
-    return false;
-  }
+  const auto needs_sort = order_buffer_ != nullptr and sorted_view_ != view;
+  const auto order = needs_sort ? sorter_.sort(positions, view) : std::span<const std::uint32_t>{};
 
-  auto* cmd = gpu::acquireCommandBuffer(device_.get());
-  if (has_new_order) {
-    sorter_->take([&](std::span<const std::uint32_t> order) {
-      draw_count_ = static_cast<std::uint32_t>(order.size());
-      if (not order.empty()) {
-        gpu::upload(device_.get(), cmd, order_transfer_.get(), order_buffer_.get(),
-                    std::as_bytes(order));
-      }
-    });
+  auto* cmd = gpu::check(SDL_AcquireGPUCommandBuffer(device_.get()), "SDL_AcquireGPUCommandBuffer");
+  if (needs_sort) {
+    sorted_view_ = view;
+    draw_count_ = static_cast<std::uint32_t>(order.size());
+    if (not order.empty()) {
+      gpu::upload(device_.get(), cmd, order_transfer_.get(), order_buffer_.get(),
+                  std::as_bytes(order));
+    }
   }
 
   SDL_GPUTexture* swapchain = nullptr;
@@ -342,7 +314,7 @@ auto Renderer::render(const ExaminerCamera& camera, bool view_changed) -> bool {
     SDL_DrawGPUPrimitives(pass, VERTICES_PER_SPLAT, draw_count_, 0, 0);
   }
   SDL_EndGPURenderPass(pass);
-  gpu::submit(cmd);
+  gpu::check(SDL_SubmitGPUCommandBuffer(cmd), "SDL_SubmitGPUCommandBuffer");
   return true;
 }
 
