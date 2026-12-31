@@ -2,6 +2,7 @@
 // Copyright (C) 2025 GRAPE Contributors
 //=================================================================================================
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <compare>
@@ -12,7 +13,6 @@
 #include <filesystem>
 #include <format>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -67,9 +67,14 @@ private:
   void onDecompressedFrame(const ImageFrame& frame);
   void onPublisherMatch(const ipc::Match& match);
 
-  std::mutex mutex_;
-  std::vector<std::byte> latest_;   //!< Last received sample. Replaced if not consumed in time
-  std::vector<std::byte> current_;  //!< Sample being processed
+  // Triple buffer: receive callback and main loop own a buffer each, and swap it with the shared
+  // one to pass on the latest sample. Relies on eCAL not calling the callback concurrently.
+  static constexpr auto FRESH = 4U;  //!< Flags that the shared buffer has an unconsumed sample
+  std::array<std::vector<std::byte>, 3> buffers_;
+  std::atomic_uint shared_{ 0 };  //!< Index of the shared buffer, and FRESH flag
+  unsigned int write_{ 1 };       //!< Index of the buffer owned by receive callback
+  unsigned int read_{ 2 };        //!< Index of the buffer owned by main loop
+
   bool save_snapshot_ = false;
   Display display_;
   Decompressor decompressor_;
@@ -86,13 +91,10 @@ Subscriber::Subscriber(const std::string& topic)
 
 //-------------------------------------------------------------------------------------------------
 void Subscriber::onReceivedSample(const ipc::Sample& sample) {
-  auto is_consumed = false;
-  {
-    const auto lock = std::unique_lock{ mutex_ };
-    is_consumed = latest_.empty();
-    latest_.assign(sample.data.begin(), sample.data.end());
-  }
-  if (is_consumed) {  // otherwise, main loop has been notified already
+  buffers_.at(write_).assign(sample.data.begin(), sample.data.end());
+  const auto previous = shared_.exchange(write_ | FRESH, std::memory_order_acq_rel);
+  write_ = previous & ~FRESH;
+  if ((previous & FRESH) == 0U) {  // otherwise, main loop has been notified already
     auto event = SDL_Event{ .type = SDL_EVENT_USER };
     std::ignore = SDL_PushEvent(&event);
   }
@@ -100,17 +102,13 @@ void Subscriber::onReceivedSample(const ipc::Sample& sample) {
 
 //-------------------------------------------------------------------------------------------------
 void Subscriber::update() {
-  {
-    const auto lock = std::unique_lock{ mutex_ };
-    std::swap(latest_, current_);
-  }
-  if (current_.empty()) {
+  if ((shared_.load(std::memory_order_relaxed) & FRESH) == 0U) {
     return;
   }
-  if (not decompressor_.decompress(current_)) {
+  read_ = shared_.exchange(read_, std::memory_order_acq_rel) & ~FRESH;
+  if (not decompressor_.decompress(buffers_.at(read_))) {
     syslog::Error("Decompression failed!");
   }
-  current_.clear();
 }
 
 //-------------------------------------------------------------------------------------------------
