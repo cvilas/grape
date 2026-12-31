@@ -3,15 +3,16 @@
 //=================================================================================================
 
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <expected>
 #include <print>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 #include <unistd.h>
@@ -70,20 +71,17 @@ auto main(int argc, char* argv[]) -> int {
 
     // drop privileges
     if (setuid(getuid()) == -1) {
-      // NOLINTNEXTLINE(concurrency-mt-unsafe)
-      std::println(stderr, "Setuid failed: {}", std::strerror(errno));
+      std::println(stderr, "Setuid failed: {}", std::generic_category().message(errno));
       return EXIT_FAILURE;
     }
 
-    auto app_argv = std::vector<const char*>(app_args.begin(), app_args.end());
-    app_argv.push_back(nullptr);
+    // app_args is the tail of argv, which is null-terminated as execvp requires
+    const auto app_argv = std::span(argv, static_cast<std::size_t>(argc)).last(app_args.size());
     std::println(stderr, "Executing application: {}", app_argv.front());
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-    execvp(app_argv.front(), const_cast<char* const*>(app_argv.data()));
+    execvp(app_argv.front(), app_argv.data());
 
     // If execvp returns, it means there was an error
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    std::println(stderr, "Application failed: {}", std::strerror(errno));
+    std::println(stderr, "Application failed: {}", std::generic_category().message(errno));
     return EXIT_FAILURE;
   } catch (...) {
     grape::Exception::print();

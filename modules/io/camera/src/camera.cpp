@@ -50,18 +50,17 @@ auto enumerateCameraDrivers() -> std::vector<std::string> {
 //-------------------------------------------------------------------------------------------------
 auto supportedSpecs(SDL_CameraID id) -> std::vector<SDL_CameraSpec> {
   auto count = 0;
-  auto** specs = SDL_GetCameraSupportedFormats(id, &count);
+  const auto specs = std::unique_ptr<SDL_CameraSpec*, void (*)(void*)>(
+      SDL_GetCameraSupportedFormats(id, &count), SDL_free);
   if (specs == nullptr) {
     grape::syslog::Warn("Unable to get camera specs: {}", SDL_GetError());
     return {};
   }
   auto result = std::vector<SDL_CameraSpec>{};
   result.reserve(static_cast<std::size_t>(count));
-  for (const auto* sp : std::span{ specs, static_cast<std::size_t>(count) }) {
+  for (const auto* sp : std::span{ specs.get(), static_cast<std::size_t>(count) }) {
     result.push_back(*sp);
   }
-  // NOLINTNEXTLINE(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory,bugprone-multi-level-implicit-pointer-conversion)
-  SDL_free(specs);
   return result;
 }
 
@@ -111,10 +110,8 @@ Camera::Camera(const Config& config, Callback&& image_callback) : impl_(std::mak
   syslog::Info("Using camera driver: {}", toString(SDL_GetCurrentCameraDriver()));
 
   auto camera_count = 0;
-  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory,cppcoreguidelines-no-malloc)
-  const auto camera_ids_deleter = [](SDL_CameraID* ptr) { SDL_free(ptr); };
-  const auto cameras_ids = std::unique_ptr<SDL_CameraID, decltype(camera_ids_deleter)>(
-      SDL_GetCameras(&camera_count), camera_ids_deleter);
+  const auto cameras_ids =
+      std::unique_ptr<SDL_CameraID, void (*)(void*)>(SDL_GetCameras(&camera_count), SDL_free);
   if ((cameras_ids == nullptr) or (camera_count == 0)) {
     panic(std::format("No cameras enumerated: {}", SDL_GetError()));
   }

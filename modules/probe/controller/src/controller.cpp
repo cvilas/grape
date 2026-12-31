@@ -137,7 +137,6 @@ void Controller::sync() {
       panic("Sync buffer too small");
     }
     const auto subspan = std::span(buffer).subspan(offset_size, count);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     std::memcpy(std::bit_cast<void*>(it->address), subspan.data(), subspan.size_bytes());
   };
   while (pending_syncs_.visitToRead(updater)) {

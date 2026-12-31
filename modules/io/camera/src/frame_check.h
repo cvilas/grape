@@ -22,7 +22,6 @@ static_assert(PIXELFORMAT_RGB24 == SDL_PIXELFORMAT_RGB24);
 /// @return Size of the pixel data described by a header. 0 if the format is not supported or if the
 /// pitch is too small for the image width
 [[nodiscard]] constexpr auto pixelBytes(const ImageFrame::Header& header) -> std::size_t {
-  // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
   const auto width = std::size_t{ header.image_spec.size.width };
   const auto height = std::size_t{ header.image_spec.size.height };
   const auto pitch = std::size_t{ header.bytes_pitch };
@@ -73,7 +72,6 @@ static_assert(PIXELFORMAT_RGB24 == SDL_PIXELFORMAT_RGB24);
     default:
       break;
   }
-  // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
   return ((min_pitch == 0U) or (pitch < min_pitch)) ? 0U : ((pitch * height) + chroma_bytes);
 }
 

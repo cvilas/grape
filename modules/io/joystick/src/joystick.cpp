@@ -244,7 +244,6 @@ void Joystick::close() {
   if (impl_->fd == Impl::INVALID_FD) {
     return;
   }
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
   std::ignore = ::ioctl(impl_->fd, EVIOCGRAB, 0);
   ::close(impl_->fd);
   impl_->fd = Impl::INVALID_FD;

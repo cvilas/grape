@@ -27,16 +27,12 @@ auto main() -> int {
 
     const auto publisher = grape::ipc::RawPublisher(topic, match_cb);
 
-    const auto to_bytes = [](const std::string& msg) -> std::span<const std::byte> {
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-      return { reinterpret_cast<const std::byte*>(msg.data()), msg.size() };
-    };
     auto counter = 0U;
     constexpr auto SLEEP_TIME = std::chrono::milliseconds(500);
     while (grape::ipc::ok()) {
       const auto message = std::string("Hello World ") + std::to_string(++counter);
       std::println("Sending message: '{}'", message);
-      const auto result = publisher.publish(to_bytes(message));
+      const auto result = publisher.publish(std::as_bytes(std::span{ message }));
       if (not result) {
         std::println("Publish failed: {}", toString(result.error()));
       }

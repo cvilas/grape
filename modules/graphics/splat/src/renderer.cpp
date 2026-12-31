@@ -58,7 +58,7 @@ using grape::splat::Splat;
 /// that is what projection needs (see covariance()). It is symmetric, so 6 numbers suffice.
 struct GpuSplat {
   std::array<float, 3> position{};
-  std::uint32_t rgba{ 0 };  // RGBA8 packed, R in the least significant byte
+  grape::splat::Rgba rgba{};
   grape::splat::Covariance covariance{};
 };
 static_assert(sizeof(GpuSplat) == 40);  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
@@ -67,7 +67,7 @@ static_assert(sizeof(GpuSplat) == 40);  // NOLINT(cppcoreguidelines-avoid-magic-
 /// One point (a splat of zero scale), as shaders/point.vert sees it
 struct GpuPoint {
   std::array<float, 3> position{};
-  std::uint32_t rgba{ 0 };  // RGBA8 packed, R in the least significant byte
+  grape::splat::Rgba rgba{};
 };
 static_assert(sizeof(GpuPoint) == 16);  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
 
@@ -81,20 +81,10 @@ struct CameraUniforms {
 static_assert(sizeof(CameraUniforms) == 80);  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
 
 //-------------------------------------------------------------------------------------------------
-/// @return Colour packed as RGBA8, R in the least significant byte
-constexpr auto packRgba(const grape::splat::Rgba& color) -> std::uint32_t {
-  // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
-  return static_cast<std::uint32_t>(color.r) | (static_cast<std::uint32_t>(color.g) << 8U) |
-         (static_cast<std::uint32_t>(color.b) << 16U) |
-         (static_cast<std::uint32_t>(color.a) << 24U);
-  // NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
-}
-
-//-------------------------------------------------------------------------------------------------
 constexpr auto toGpuPoint(const Splat& splat) -> GpuPoint {
   return {
     .position = { splat.position(0), splat.position(1), splat.position(2) },
-    .rgba = packRgba(splat.color),
+    .rgba = splat.color,
   };
 }
 
@@ -102,7 +92,7 @@ constexpr auto toGpuPoint(const Splat& splat) -> GpuPoint {
 constexpr auto toGpuSplat(const Splat& splat) -> GpuSplat {
   return {
     .position = { splat.position(0), splat.position(1), splat.position(2) },
-    .rgba = packRgba(splat.color),
+    .rgba = splat.color,
     .covariance = covariance(splat),
   };
 }
@@ -194,7 +184,6 @@ namespace grape::splat {
 //-------------------------------------------------------------------------------------------------
 Renderer::Renderer(SDL_Window* window) : window_(window) {
   static constexpr auto DEBUG_MODE = false;
-  // NOLINTNEXTLINE(bugprone-signed-bitwise) - SDL flag macro
   device_.reset(SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, DEBUG_MODE, nullptr));
   if (device_ == nullptr) {
     panic(std::format("SDL_CreateGPUDevice (SPIR-V/Vulkan required): {}", SDL_GetError()));
@@ -204,7 +193,6 @@ Renderer::Renderer(SDL_Window* window) : window_(window) {
   gpu::check(SDL_SetGPUAllowedFramesInFlight(device_.get(), 1), "SDL_SetGPUAllowedFramesInFlight");
   depth_format_ = SDL_GPUTextureSupportsFormat(device_.get(), SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
                                                SDL_GPU_TEXTURETYPE_2D,
-                                               // NOLINTNEXTLINE(bugprone-signed-bitwise)
                                                SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET) ?
                       SDL_GPU_TEXTUREFORMAT_D32_FLOAT :
                       SDL_GPU_TEXTUREFORMAT_D24_UNORM;

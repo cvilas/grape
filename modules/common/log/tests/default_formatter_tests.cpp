@@ -16,8 +16,6 @@
 
 namespace {
 
-// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
-
 // The text DefaultFormatter produced before it was optimised. Its output must not change.
 auto referenceFormat(const grape::log::Record& record) -> std::string {
   const auto file_name = std::filesystem::path(record.location.file_name()).filename().string();
@@ -71,7 +69,5 @@ TEST_CASE("Default formatter output matches std::format over many seconds", "[lo
     REQUIRE(grape::log::DefaultFormatter::format(record) == referenceFormat(record));
   }
 }
-
-// NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
 
 }  // namespace

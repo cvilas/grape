@@ -246,7 +246,6 @@ constexpr auto transpose(const Matrix<NumRows, NumColumns, Scalar>& mat)
   auto result = Matrix<NumColumns, NumRows, Scalar>{};
   for (std::size_t row = 0UZ; row < NumRows; ++row) {
     for (std::size_t col = 0UZ; col < NumColumns; ++col) {
-      // NOLINTNEXTLINE(readability-suspicious-call-argument)
       result(col, row) = mat(row, col);
     }
   }
@@ -571,7 +570,6 @@ constexpr auto cross(const Vector<3, Scalar>& lhs, const Vector<3, Scalar>& rhs)
 //-------------------------------------------------------------------------------------------------
 /// std::format support. Element format specifiers apply: std::format("{:.2f}", mat) gives e.g.
 /// "[[1.00, 2.00]; [3.00, 4.00]]".
-// NOLINTBEGIN(cert-dcl58-cpp)
 template <std::size_t NumRows, std::size_t NumColumns, std::floating_point Scalar>
 struct std::formatter<grape::linalg::Matrix<NumRows, NumColumns, Scalar>> : std::formatter<Scalar> {
   auto format(const grape::linalg::Matrix<NumRows, NumColumns, Scalar>& mat,
@@ -595,4 +593,3 @@ struct std::formatter<grape::linalg::Matrix<NumRows, NumColumns, Scalar>> : std:
     return std::format_to(out, "]");
   }
 };
-// NOLINTEND(cert-dcl58-cpp)

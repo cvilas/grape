@@ -7,6 +7,8 @@
 #include <array>
 #include <cstdlib>
 #include <memory>
+#include <ranges>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -38,11 +40,11 @@ auto StackTrace::current() -> StackTrace {
   const auto frame_count = backtrace(stack_frames.data(), MAX_FRAMES);
   const auto symbols = std::unique_ptr<char*, void (*)(void*)>(
       backtrace_symbols(stack_frames.data(), frame_count), std::free);
-  trace.symbol_list_.resize(static_cast<std::size_t>(frame_count));
+  const auto frames = std::span{ symbols.get(), static_cast<std::size_t>(frame_count) };
+  trace.symbol_list_.reserve(frames.size());
 
-  for (auto i = 1U; std::cmp_less(i, frame_count); ++i) {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    auto symbol_str = std::string(symbols.get()[i]);
+  for (const char* const symbol : frames | std::views::drop(1)) {
+    auto symbol_str = std::string(symbol);
     const auto name_begin = symbol_str.find('(');
     const auto name_end = symbol_str.find('+', name_begin);
 
@@ -56,7 +58,7 @@ auto StackTrace::current() -> StackTrace {
       symbol_str += suffix;
     }
 
-    trace.symbol_list_.at(i - 1) = symbol_str;
+    trace.symbol_list_.push_back(std::move(symbol_str));
   }
 
   return trace;

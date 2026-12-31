@@ -60,7 +60,6 @@ constexpr auto opaque(std::uint8_t red, std::uint8_t green, std::uint8_t blue) -
   return { .r = red, .g = green, .b = blue, .a = SDL_ALPHA_OPAQUE };
 }
 
-// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
 constexpr auto BACKGROUND_COLOR = opaque(10, 10, 14);
 constexpr auto TITLE_COLOR = opaque(240, 240, 240);
 constexpr auto LABEL_COLOR = opaque(160, 160, 255);
@@ -71,7 +70,6 @@ constexpr auto LEGEND_TEXT_COLOR = opaque(230, 230, 230);
 constexpr auto LEGEND_BORDER_COLOR = opaque(160, 160, 160);
 constexpr auto LEGEND_FILL_COLOR = SDL_Color{ .r = 18, .g = 18, .b = 18, .a = 216 };
 constexpr auto FPS_COLOR = opaque(255, 255, 255);
-// NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
 
 //-------------------------------------------------------------------------------------------------
 /// Panic with the SDL error if a call returned false
@@ -482,7 +480,6 @@ void Window::Impl::drawAxes() const {
 //-------------------------------------------------------------------------------------------------
 /// @param anchor Position of the label
 /// @param align Point on the label to place at the anchor, as a fraction of label size
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void Window::Impl::drawTickLabel(double value, SDL_FPoint anchor, SDL_FPoint align) const {
   setText(tick_label.get(), std::format("{:.{}g}", value, TICK_LABEL_LEN));
   const auto size = textSize(tick_label.get());

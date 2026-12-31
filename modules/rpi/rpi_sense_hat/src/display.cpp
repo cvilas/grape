@@ -46,7 +46,7 @@ auto mapFramebuffer() -> std::span<Display::RGB565, Display::NUM_PIXELS> {
   }
   auto* const fb = ::mmap(nullptr, FB_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   ::close(fd);
-  if (fb == MAP_FAILED) {  // NOLINT(cppcoreguidelines-pro-type-cstyle-cast)
+  if (fb == MAP_FAILED) {
     panic<Exception>(std::format("Failed to mmap framebuffer '{}'", dev.string()));
   }
   return std::span<Display::RGB565, Display::NUM_PIXELS>(static_cast<Display::RGB565*>(fb),

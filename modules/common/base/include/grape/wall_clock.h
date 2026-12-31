@@ -5,7 +5,7 @@
 #pragma once
 
 #include <chrono>
-#include <format>
+#include <cstdint>
 
 namespace grape {
 
@@ -51,15 +51,3 @@ struct WallClock {
 };
 
 }  // namespace grape
-
-//=================================================================================================
-// Specializes std::formatter for grape::WallClock::Duration
-// NOLINTBEGIN(cert-dcl58-cpp,bugprone-std-namespace-modification)
-template <>
-struct std::formatter<grape::WallClock::Duration> : std::formatter<std::int64_t> {
-  auto format(const grape::WallClock::Duration& dt, std::format_context& ctx) const {
-    const auto it = std::formatter<std::int64_t>::format(dt.count(), ctx);
-    return std::format_to(it, "ns");
-  }
-};
-// NOLINTEND(cert-dcl58-cpp,bugprone-std-namespace-modification)

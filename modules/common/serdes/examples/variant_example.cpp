@@ -55,7 +55,6 @@ auto main() -> int {
   try {
     using Command = std::variant<Sit, Stand, Walk>;
 
-    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers)
     const auto cmd =
         Command{ Walk{ .forward_speed = .0F, .lateral_speed = .5F, .turn_speed = 0.2F } };
 

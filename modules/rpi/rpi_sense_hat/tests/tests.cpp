@@ -114,11 +114,9 @@ public:
 
 private:
   using Registers = std::array<std::uint8_t, 128>;
-  // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
   static inline auto s_devices = std::array<Registers, 128>{};
   static inline auto s_failing = std::optional<std::uint32_t>{};
   static inline auto s_is_read_only = false;
-  // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 };
 
 }  // namespace

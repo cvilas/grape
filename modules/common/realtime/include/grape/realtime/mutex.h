@@ -5,6 +5,8 @@
 #pragma once
 
 #include <format>
+#include <system_error>
+#include <tuple>
 
 #include <pthread.h>
 
@@ -48,8 +50,7 @@ inline Mutex::Mutex() {
   {
     const auto result = pthread_mutexattr_init(&attr);
     if (result != 0) {
-      // NOLINTNEXTLINE(concurrency-mt-unsafe)
-      panic(std::format("[pthread_mutexattr_init]: {}", strerror(result)));
+      panic(std::format("[pthread_mutexattr_init]: {}", std::generic_category().message(result)));
     }
   }
   const auto destroy_attr =
@@ -58,16 +59,15 @@ inline Mutex::Mutex() {
   {
     const auto result = pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT);
     if (result != 0) {
-      // NOLINTNEXTLINE(concurrency-mt-unsafe)
-      panic(std::format("[pthread_mutexattr_setprotocol]: {}", strerror(result)));
+      panic(std::format("[pthread_mutexattr_setprotocol]: {}",
+                        std::generic_category().message(result)));
     }
   }
 
   {
     const auto result = pthread_mutex_init(&mutex_, &attr);
     if (result != 0) {
-      // NOLINTNEXTLINE(concurrency-mt-unsafe)
-      panic(std::format("[pthread_mutex_init]: {}", strerror(result)));
+      panic(std::format("[pthread_mutex_init]: {}", std::generic_category().message(result)));
     }
   }
 }
@@ -81,8 +81,7 @@ inline Mutex::~Mutex() {
 inline void Mutex::lock() {
   const auto result = pthread_mutex_lock(&mutex_);
   if (result != 0) {
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    panic(std::format("[pthread_mutex_lock]: {}", strerror(result)));
+    panic(std::format("[pthread_mutex_lock]: {}", std::generic_category().message(result)));
   }
 }
 

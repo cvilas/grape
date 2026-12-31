@@ -52,7 +52,7 @@ struct Splat {
 ///
 /// The covariance generalises variance (σ²) to 3D. Diagonal terms are the variances along x, y and
 /// z; off-diagonal terms say how much the ellipsoid is tilted between those axes.
-using Covariance = std::array<float, 6>;  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+using Covariance = std::array<float, 6>;
 
 /// @return 3D covariance matrix Σ = R·S·Sᵀ·Rᵀ of the gaussian
 [[nodiscard]] constexpr auto covariance(const Splat& splat) -> Covariance {

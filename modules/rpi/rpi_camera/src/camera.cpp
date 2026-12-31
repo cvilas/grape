@@ -204,7 +204,6 @@ void Camera::Impl::createRequests() {
 
     // Map buffer memory
     for (const auto& plane : buffer->planes()) {
-      // NOLINTNEXTLINE(misc-const-correctness)
       void* const memory = mmap(nullptr, plane.length, PROT_READ, MAP_SHARED, plane.fd.get(), 0);
       if (memory == MAP_FAILED) {
         panic("Failed to map buffer memory");

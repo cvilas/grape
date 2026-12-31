@@ -67,7 +67,6 @@ auto createShader(SDL_GPUDevice* device, std::span<const std::uint32_t> spirv,
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     .code = reinterpret_cast<const std::uint8_t*>(spirv.data()),
     .entrypoint = "main",
-    // NOLINTNEXTLINE(bugprone-signed-bitwise) - SDL flag macro
     .format = SDL_GPU_SHADERFORMAT_SPIRV,
     .stage = stage,
     .num_samplers = 0,
@@ -82,7 +81,6 @@ auto createShader(SDL_GPUDevice* device, std::span<const std::uint32_t> spirv,
 //-------------------------------------------------------------------------------------------------
 auto createStorageBuffer(SDL_GPUDevice* device, std::size_t size_bytes) -> Buffer {
   const auto info = SDL_GPUBufferCreateInfo{
-    // NOLINTNEXTLINE(bugprone-signed-bitwise) - SDL flag macro
     .usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
     .size = checkedSize(size_bytes),
     .props = 0,
@@ -96,7 +94,6 @@ auto createDepthTexture(SDL_GPUDevice* device, SDL_GPUTextureFormat format, std:
   const auto info = SDL_GPUTextureCreateInfo{
     .type = SDL_GPU_TEXTURETYPE_2D,
     .format = format,
-    // NOLINTNEXTLINE(bugprone-signed-bitwise) - SDL flag macro
     .usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET,
     .width = width,
     .height = height,

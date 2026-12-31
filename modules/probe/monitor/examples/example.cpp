@@ -19,7 +19,7 @@ auto main() -> int {
   std::atomic_bool exit_flag = false;
   try {
     double timestamp = 0.;
-    double amplitude = 1.;  //!< NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    double amplitude = 1.;
     double frequency = .5;  //!< NOLINT(cppcoreguidelines-avoid-magic-numbers)
     std::vector<double> waveforms = { 0., 0. };
 
