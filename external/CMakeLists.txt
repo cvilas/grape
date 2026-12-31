@@ -120,7 +120,7 @@ if(SDL3 IN_LIST EXTERNAL_PROJECTS_LIST)
       -DSDL_CCACHE=ON)
     ExternalProject_Add(
       SDL3
-      URL ${CMAKE_CURRENT_SOURCE_DIR}/sources/SDL-release-${SDL3_VERSION_REQUIRED}.tar.gz
+      URL ${CMAKE_CURRENT_SOURCE_DIR}/sources/SDL-main-f4d12869.tar.gz
       CMAKE_ARGS ${SDL3_CMAKE_ARGS})
   endif()
 endif()
