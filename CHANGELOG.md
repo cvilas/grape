@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.5.0](https://github.com/cvilas/grape/compare/v1.4.1...v1.5.0) (2027-01-02)
+
+
+### Features
+
+* **linalg:** makes geometric types serialisable ([1676de2](https://github.com/cvilas/grape/commit/1676de2e261eeb9c908bc9b0f45e4674faf629ac))
+
+
+### Bug Fixes
+
+* **all:** reviews all linter suppressions ([3779189](https://github.com/cvilas/grape/commit/37791890ea7d3a50b5038e0b8ff2afd843dfaedd))
+
 ## [1.4.1](https://github.com/cvilas/grape/compare/v1.4.0...v1.4.1) (2026-12-31)
 
 
