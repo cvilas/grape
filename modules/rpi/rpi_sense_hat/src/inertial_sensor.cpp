@@ -6,6 +6,7 @@
 
 #include <tuple>
 
+#include "grape/exception.h"
 #include "lsm9ds1.h"
 
 namespace grape::rpi::sense_hat {
@@ -28,12 +29,15 @@ InertialSensor::InertialSensor(const Config& config) : bus_(openBus(config.i2c_b
 }
 
 //-------------------------------------------------------------------------------------------------
-// NOLINTNEXTLINE(bugprone-exception-escape): write() throws only if out of memory
 InertialSensor::~InertialSensor() {
   using namespace lsm9ds1;
-  std::ignore = bus_.write(ag::ADDR, ag::CTRL_REG1_G, ag::POWER_DOWN);
-  std::ignore = bus_.write(ag::ADDR, ag::CTRL_REG6_XL, ag::POWER_DOWN);
-  std::ignore = bus_.write(mag::ADDR, mag::CTRL_REG3_M, mag::MODE_POWER_DOWN);
+  try {
+    std::ignore = bus_.write(ag::ADDR, ag::CTRL_REG1_G, ag::POWER_DOWN);
+    std::ignore = bus_.write(ag::ADDR, ag::CTRL_REG6_XL, ag::POWER_DOWN);
+    std::ignore = bus_.write(mag::ADDR, mag::CTRL_REG3_M, mag::MODE_POWER_DOWN);
+  } catch (...) {
+    Exception::print();
+  }
 }
 
 //-------------------------------------------------------------------------------------------------
