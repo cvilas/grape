@@ -50,6 +50,16 @@ Notation and rules follow [Furgale](./furgale.pdf).
 - **`Rotation::fromMatrix()` validates its input**: the matrix must be orthonormal with determinant
   +1. Composition and inversion do not revalidate, so long chains accumulate drift.
 
+## Serialisation
+
+[`serdes.h`](../include/grape/linalg/serdes.h) makes these types usable with
+[serdes](../../serdes/README.md), and so with the typed [ipc](../../ipc/README.md) publishers.
+
+- **Opt-in header**: only code that serialises includes it.
+- **Invalid data is refused**: a received `Rotation` is always a rotation.
+- **Rotations travel as unit quaternions**: 4 numbers instead of 9.
+- **Frames do not travel**: sender and receiver must use the same type.
+
 Performance: see [benchmarking](./benchmarking/benchmarking.md).
 
 ## Positioning: linalg vs Eigen for robotics

@@ -8,6 +8,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <type_traits>
 
@@ -35,6 +36,21 @@ concept ReadableStream = requires(Stream strm, std::span<std::byte> data) {
 template <typename T>
 concept Scalar = (std::is_arithmetic_v<T> && not std::same_as<T, long double>) || std::is_enum_v<T>;
 
+//-------------------------------------------------------------------------------------------------
+/// Specialise for a class that cannot be decomposed into public members, to say how it is encoded:
+///
+///   static constexpr auto encode(const T& value) -> E;           // E: a type serdes supports
+///   static constexpr auto decode(const E& encoded) -> std::optional<T>;  // std::nullopt if
+///   invalid
+template <typename T>
+struct Codec;
+
+template <typename T>
+concept HasCodec = requires(const T& value) {
+  { Codec<T>::decode(Codec<T>::encode(value)) } -> std::same_as<std::optional<T>>;
+};
+
+//-------------------------------------------------------------------------------------------------
 // Some preconditions for interoperability
 static_assert(sizeof(float) == 4);
 static_assert(sizeof(double) == 2 * sizeof(float));
