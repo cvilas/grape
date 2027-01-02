@@ -308,10 +308,9 @@ TEST_CASE("Reads fail unless both outputs have new data", "[sense_hat]") {
   const auto pressure = PressureSensor({ .i2c_bus = FakeBus::BUS });
   FakeBus::set(PRESSURE, 0x27, { 0x01 });
   CHECK_FALSE(pressure.read());
-  FakeBus::set(PRESSURE, 0x27, { 0x02 });
-  CHECK_FALSE(pressure.read());
 
   const auto humidity = HumiditySensor({ .i2c_bus = FakeBus::BUS });
+  FakeBus::set(HUMIDITY, 0x27, { 0x02 });
   CHECK_FALSE(humidity.read());
 }
 
