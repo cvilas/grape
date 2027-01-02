@@ -33,9 +33,12 @@ HumiditySensor::HumiditySensor(const Config& config) {
 }
 
 //-------------------------------------------------------------------------------------------------
-// NOLINTNEXTLINE(bugprone-exception-escape): write() throws only if out of memory
 HumiditySensor::~HumiditySensor() {
-  std::ignore = impl_->bus.write(hts221::ADDR, hts221::CTRL_REG1, hts221::POWER_DOWN);
+  try {
+    std::ignore = impl_->bus.write(hts221::ADDR, hts221::CTRL_REG1, hts221::POWER_DOWN);
+  } catch (...) {
+    Exception::print();
+  }
 }
 
 //-------------------------------------------------------------------------------------------------

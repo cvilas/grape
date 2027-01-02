@@ -6,6 +6,7 @@
 
 #include <tuple>
 
+#include "grape/exception.h"
 #include "lps25h.h"
 
 namespace grape::rpi::sense_hat {
@@ -17,9 +18,12 @@ PressureSensor::PressureSensor(const Config& config) : bus_(openBus(config.i2c_b
 }
 
 //-------------------------------------------------------------------------------------------------
-// NOLINTNEXTLINE(bugprone-exception-escape): write() throws only if out of memory
 PressureSensor::~PressureSensor() {
-  std::ignore = bus_.write(lps25h::ADDR, lps25h::CTRL_REG1, lps25h::POWER_DOWN);
+  try {
+    std::ignore = bus_.write(lps25h::ADDR, lps25h::CTRL_REG1, lps25h::POWER_DOWN);
+  } catch (...) {
+    Exception::print();
+  }
 }
 
 //-------------------------------------------------------------------------------------------------
