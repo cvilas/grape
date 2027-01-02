@@ -4,14 +4,15 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <numbers>
 #include <type_traits>
 
 #include "grape/error.h"
 #include "grape/rpi/sense_hat/i2c_bus.h"
-#include "grape/wall_clock.h"
 
 namespace grape::rpi::sense_hat {
 
@@ -26,10 +27,10 @@ struct Vec3 {
 
 /// Raw IMU sample
 struct ImuSample {
-  WallClock::TimePoint timestamp;  //!< Sample timestamp
-  Vec3<std::int16_t> gyro{};       //!< Raw gyroscope counts
-  Vec3<std::int16_t> accel{};      //!< Raw accelerometer counts
-  Vec3<std::int16_t> mag{};        //!< Raw magnetometer counts
+  std::chrono::steady_clock::time_point timestamp;  //!< Time of reading
+  Vec3<std::int16_t> gyro{};                        //!< Raw gyroscope counts
+  Vec3<std::int16_t> accel{};                       //!< Raw accelerometer counts
+  Vec3<std::int16_t> mag{};                         //!< Raw magnetometer counts
   bool inertial_updated{ false };  //!< True if gyro or accel differ from the previous sample
   bool mag_updated{ false };       //!< True if mag differs from the previous sample
 };
@@ -41,6 +42,12 @@ static_assert(std::is_trivially_copyable_v<ImuSample>);
 ///
 class InertialSensor {
 public:
+  /// SI units per count. The gyroscope and accelerometer have their widest ranges: a hard shake
+  /// exceeds narrower ones, and clipped readings topple an attitude estimate.
+  static constexpr auto GYRO_SCALE = 70e-3 * std::numbers::pi / 180.;  //!< rad/s, ±2000 dps
+  static constexpr auto ACCEL_SCALE = 0.732e-3 * 9.80665;              //!< m/s², ±16 g
+  static constexpr auto MAG_SCALE = 0.14e-7;                           //!< T, ±4 gauss
+
   struct Config {
     std::filesystem::path i2c_bus{ "/dev/i2c-1" };
   };

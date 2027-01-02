@@ -2,6 +2,7 @@
 // Copyright (C) 2026 GRAPE Contributors
 //=================================================================================================
 
+#include <chrono>
 #include <csignal>
 #include <cstring>
 #include <print>
@@ -10,6 +11,7 @@
 #include "grape/realtime/schedule.h"
 #include "grape/realtime/thread.h"
 #include "grape/rpi/sense_hat/inertial_sensor.h"
+#include "grape/wall_clock.h"
 
 namespace {
 
@@ -108,7 +110,7 @@ auto main() -> int {
     // Main thread just logs data
     std::println("Press ctrl-c to exit\n");
     static constexpr auto LOG_PERIOD = std::chrono::seconds(1);
-    auto next_log_time = grape::WallClock::now();
+    auto next_log_time = std::chrono::steady_clock::now();
     while (not s_exit.test()) {
       if (sample_queue.visitToRead(reader)) {
         if (sample.timestamp < next_log_time) {
@@ -117,9 +119,9 @@ auto main() -> int {
         std::println("[{}] gyro=({:>6d},{:>6d},{:>6d}) "
                      "accel=({:>6d},{:>6d},{:>6d}) "
                      "mag=({:>6d},{:>6d},{:>6d}){}",
-                     sample.timestamp, sample.gyro.x, sample.gyro.y, sample.gyro.z, sample.accel.x,
-                     sample.accel.y, sample.accel.z, sample.mag.x, sample.mag.y, sample.mag.z,
-                     sample.mag_updated ? " [M]" : "");
+                     grape::WallClock::now(), sample.gyro.x, sample.gyro.y, sample.gyro.z,
+                     sample.accel.x, sample.accel.y, sample.accel.z, sample.mag.x, sample.mag.y,
+                     sample.mag.z, sample.mag_updated ? " [M]" : "");
         next_log_time += LOG_PERIOD;
       } else {
         static constexpr auto YIELD_TIME = std::chrono::milliseconds(1);

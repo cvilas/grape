@@ -17,6 +17,11 @@ namespace grape::rpi::sense_hat {
 
 namespace {
 
+/// How long a transfer may take, in units of 10 ms. The longest on this bus, a frame of the LED
+/// matrix, takes 5 ms. The kernel's default is 1 s: a transfer that hangs would stop all sampling
+/// for as long.
+constexpr auto TRANSFER_TIMEOUT = 2UL;
+
 //-------------------------------------------------------------------------------------------------
 /// Performs all messages in a single bus transaction
 auto transfer(int fd, std::span<i2c_msg> msgs) -> std::expected<void, Error> {
@@ -40,7 +45,14 @@ auto I2CBus::open(const std::filesystem::path& bus) -> std::expected<I2CBus, Err
     const auto err = std::error_code(errno, std::system_category());
     return std::unexpected(Error{ "(::open(", bus.native(), ")) ", err.message() });
   }
-  return I2CBus(fd);
+  auto i2c = I2CBus(fd);
+  // Applies to every user of the bus, including the kernel's LED matrix driver
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
+  if (::ioctl(fd, I2C_TIMEOUT, TRANSFER_TIMEOUT) < 0) {
+    const auto err = std::error_code(errno, std::system_category());
+    return std::unexpected(Error{ "(ioctl(I2C_TIMEOUT)) ", err.message() });
+  }
+  return i2c;
 }
 
 //-------------------------------------------------------------------------------------------------

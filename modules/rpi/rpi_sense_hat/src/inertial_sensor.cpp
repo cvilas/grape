@@ -17,8 +17,8 @@ InertialSensor::InertialSensor(const Config& config) : bus_(openBus(config.i2c_b
   verifyIdentity(bus_, mag::ADDR, mag::ID);
 
   configure(bus_, ag::ADDR, ag::CTRL_REG8, ag::BDU_ADD_INC);
-  configure(bus_, ag::ADDR, ag::CTRL_REG1_G, ag::CFG_476HZ);
-  configure(bus_, ag::ADDR, ag::CTRL_REG6_XL, ag::CFG_476HZ);
+  configure(bus_, ag::ADDR, ag::CTRL_REG1_G, ag::GYRO_476HZ_2000DPS);
+  configure(bus_, ag::ADDR, ag::CTRL_REG6_XL, ag::ACCEL_476HZ_16G);
 
   configure(bus_, mag::ADDR, mag::CTRL_REG1_M, mag::CFG_80HZ_ULTRA);
   configure(bus_, mag::ADDR, mag::CTRL_REG2_M, mag::SCALE_4GAUSS);
@@ -42,7 +42,7 @@ auto InertialSensor::read() -> std::expected<ImuSample, Error> {
   static constexpr auto MAG_READ_DIVISOR = 6U;
 
   auto sample = last_sample_;
-  sample.timestamp = WallClock::now();
+  sample.timestamp = std::chrono::steady_clock::now();
 
   const auto gyro_accel = bus_.read<std::array<Counts, 2>>(ag::ADDR, ag::OUT_G);
   if (not gyro_accel) {

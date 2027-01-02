@@ -21,6 +21,22 @@ dtparam=i2c_arm=on,i2c_arm_baudrate=400000
 
 On Raspberry Pi 4 and older, configure the build with `-DTARGET_ARCH=armv8-a`.
 
+## Driver
+
+`grape_sense_hat_nav_driver` writes IMU, magnetometer and barometer samples to the shared-memory
+rings of [nav_interface](../../navigation/nav_interface/README.md), for any state estimator to read.
+With `--display=true` it also shows the estimator's attitude on the LED matrix, as a compass with a
+bubble level. See [Running the EKF on the Sense HAT](./docs/ekf.md).
+
+### Known limitations
+
+- The I2C bus hangs at times, for an unknown reason. Each hang loses about 25 ms of samples, and adds
+  to the driver's read errors. The driver assumes that the turn rate was constant meanwhile, so a hang
+  during a fast turn adds an attitude error of a degree or so
+- Hangs are more frequent while graphical applications run on the Pi: run them on
+  [another host](../../navigation/nav_link/README.md)
+- Heading from the magnetometer can be tens of degrees off while the board moves
+
 ## Developer notes
 
 - [IMU](./docs/developer_notes_imu.md)

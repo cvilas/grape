@@ -4,7 +4,7 @@
 
 declare_module(
   NAME rpi_sense_hat
-  DEPENDS_ON_MODULES "base;realtime"
+  DEPENDS_ON_MODULES "base;conio;nav_interface;realtime"
   DEPENDS_ON_EXTERNAL_PROJECTS "")
 
 if(NOT ${CMAKE_SYSTEM_NAME} STREQUAL "Linux")
@@ -38,5 +38,6 @@ define_module_library(
   PRIVATE_INCLUDE_PATHS ""
   SYSTEM_PRIVATE_INCLUDE_PATHS "")
 
+add_subdirectory(apps)
 add_subdirectory(examples)
 add_subdirectory(tests)

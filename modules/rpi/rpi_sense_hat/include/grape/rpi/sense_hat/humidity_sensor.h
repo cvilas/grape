@@ -4,12 +4,12 @@
 
 #pragma once
 
+#include <chrono>
 #include <expected>
 #include <filesystem>
 #include <memory>
 
 #include "grape/error.h"
-#include "grape/wall_clock.h"
 
 namespace grape::rpi::sense_hat {
 
@@ -23,7 +23,7 @@ public:
   };
 
   struct Measurement {
-    WallClock::TimePoint timestamp;
+    std::chrono::steady_clock::time_point timestamp;  //!< Time of reading
     float relative_humidity_percent{ 0.0 };
     float temperature_celsius{ 0.0 };
   };
