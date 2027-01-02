@@ -14,8 +14,8 @@
 - [x] [Pisense](../modules/rpi/sense_hat/README.md)
 - [x] [Plot](../modules/common/plot/README.md)
 - [x] [Linalg](../modules/linalg/README.md)
-- [ ] [Drake](../modules/experimental/drake/README.md)
-- [ ] [AHRS](../modules/experimental/ahrs/README.md)
+- [ ] [Data logging](../modules/experimental/drake/README.md)
+- [ ] [Navigation](../modules/navigation/README.md)
 - [ ] Filters
   - [ ] signal processor [concept](https://concepts.godbolt.org/z/PjGb466cr)
   - [ ] Delay line
