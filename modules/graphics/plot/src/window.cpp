@@ -35,8 +35,8 @@
 #include <SDL3_ttf/SDL_ttf.h>
 
 #include "axis.h"
-#include "font.h"
 #include "grape/exception.h"
+#include "grape/font/roboto_mono.h"
 #include "grape/plot/style.h"
 #include "grape/plot/trace.h"
 
@@ -148,7 +148,7 @@ auto createRenderer(SDL_Window* window) -> RendererPtr {
 
 //-------------------------------------------------------------------------------------------------
 auto openFont(float size_pt) -> FontPtr {
-  const auto bytes = grape::plot::fontData();
+  const auto bytes = grape::font::robotoMono();
   auto* stream = check(SDL_IOFromConstMem(bytes.data(), bytes.size()), "SDL_IOFromConstMem");
   static constexpr auto CLOSE_STREAM = true;
   return FontPtr{ check(TTF_OpenFontIO(stream, CLOSE_STREAM, size_pt), "TTF_OpenFontIO") };
