@@ -25,7 +25,8 @@ static constexpr auto OUT_G = RegAddr{ 0x18 };
 
 /// CTRL_REG1_G and CTRL_REG6_XL values
 static constexpr std::uint8_t POWER_DOWN = 0x00;
-static constexpr std::uint8_t CFG_476HZ = 0xA0;  //!< 476 Hz, +/-245 dps (gyro), +/-2 g (accel)
+static constexpr std::uint8_t GYRO_476HZ_2000DPS = 0xB8;
+static constexpr std::uint8_t ACCEL_476HZ_16G = 0xA8;
 
 /// CTRL_REG8: Block data update, auto-increment register address
 static constexpr std::uint8_t BDU_ADD_INC = 0x44;

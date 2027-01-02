@@ -2,11 +2,13 @@
 // Copyright (C) 2026 GRAPE Contributors
 //=================================================================================================
 
+#include <chrono>
 #include <print>
 #include <thread>
 
 #include "grape/exception.h"
 #include "grape/rpi/sense_hat/humidity_sensor.h"
+#include "grape/wall_clock.h"
 
 //=================================================================================================
 auto main() -> int {
@@ -19,7 +21,7 @@ auto main() -> int {
       const auto sample = sensor.read();
       if (sample) {
         std::println("[{}] {:.2f} % RH, {:.2f} °C",      //
-                     sample->timestamp,                  //
+                     grape::WallClock::now(),            //
                      sample->relative_humidity_percent,  //
                      sample->temperature_celsius);
       } else {

@@ -35,7 +35,7 @@ auto PressureSensor::read() const -> std::expected<Measurement, Error> {
     return std::unexpected(temperature.error());
   }
   return Measurement{
-    .timestamp = WallClock::now(),
+    .timestamp = std::chrono::steady_clock::now(),
     .pressure_hpa = lps25h::pressureHpa(*pressure),
     .temperature_celsius = lps25h::temperatureCelsius(*temperature),
   };

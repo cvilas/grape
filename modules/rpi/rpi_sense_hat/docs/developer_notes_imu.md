@@ -450,4 +450,4 @@ Magnetometer via `I2C_RDWR`         | **225 µs**    | Every 6th iteration
 ## Next Steps
 
 - **Profile jitter** — add the `Profiler` class from the grape thread example to measure actual `dt` statistics and confirm worst-case is within budget
-- **Calibration** — the raw counts need scale factors (gyro: 8.75 mdps/LSB at 245 dps, accel: 0.061 mg/LSB at ±2g, mag: 0.14 mgauss/LSB at ±4 gauss) — do this in the AHRS or as a conversion step before it
+- **Calibration** — of accelerometer scale and misalignment, and magnetometer soft iron

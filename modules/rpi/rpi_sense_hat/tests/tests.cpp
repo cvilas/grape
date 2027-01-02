@@ -129,6 +129,9 @@ extern "C" auto ioctl(int fd, unsigned long request, ...) noexcept -> int {
   if (::fcntl(fd, F_GETFD) < 0) {  // file is closed
     return -1;
   }
+  if (request == I2C_TIMEOUT) {
+    return 0;
+  }
   if (request != I2C_RDWR) {
     errno = ENOTTY;
     return -1;
@@ -180,8 +183,8 @@ TEST_CASE("Sensors are configured on construction and powered down on destructio
   FakeBus::reset();
   {
     const auto imu = InertialSensor({ .i2c_bus = FakeBus::BUS });
-    CHECK(FakeBus::get(ACCEL_GYRO, 0x10) == 0xA0);  // 476 Hz
-    CHECK(FakeBus::get(ACCEL_GYRO, 0x20) == 0xA0);  // 476 Hz
+    CHECK(FakeBus::get(ACCEL_GYRO, 0x10) == 0xB8);  // 476 Hz, +/-2000 dps
+    CHECK(FakeBus::get(ACCEL_GYRO, 0x20) == 0xA8);  // 476 Hz, +/-16 g
     CHECK(FakeBus::get(ACCEL_GYRO, 0x22) == 0x44);  // block data update, auto-increment
     CHECK(FakeBus::get(MAG, 0x20) == 0xFC);         // 80 Hz
     CHECK(FakeBus::get(MAG, 0x21) == 0x00);         // +/-4 gauss

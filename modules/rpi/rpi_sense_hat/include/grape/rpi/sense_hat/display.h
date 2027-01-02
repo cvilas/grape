@@ -28,6 +28,7 @@ public:
   /// Red in the top 5 bits, green in the middle 6 bits, blue in the bottom 5 bits
   struct RGB565 {
     std::uint16_t value{};
+    constexpr auto operator==(const RGB565&) const -> bool = default;
   };
 
   static constexpr auto WIDTH = 8U;

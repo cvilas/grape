@@ -47,7 +47,7 @@ auto HumiditySensor::read() const -> std::expected<Measurement, Error> {
     return std::unexpected(raw.error());
   }
   return Measurement{
-    .timestamp = WallClock::now(),
+    .timestamp = std::chrono::steady_clock::now(),
     .relative_humidity_percent = impl_->calibration.relativeHumidityPercent(*raw),
     .temperature_celsius = impl_->calibration.temperatureCelsius(*raw),
   };
