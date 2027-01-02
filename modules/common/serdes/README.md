@@ -23,6 +23,7 @@ Serialisation and deserialisation facility for structured data
 - Usable with no dynamic memory allocation
 - Simple API, even for complex data structures composed from other data structures. 
 - Extends functionality to custom types automatically for decomposable public structs
+- Other classes opt in, and can refuse invalid data: specialise [`Codec`](./include/grape/serdes/concepts.h)
 - Good documentation (spec., usage)
 - Error handling preferably as return codes instead of exceptions
 - Safe on corrupt data: sizes are checked against the data available before allocating

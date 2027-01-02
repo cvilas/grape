@@ -27,12 +27,13 @@ namespace detail {
 
 /// Concept defines aggregate types on which variadic structured bindings can be applied
 template <typename T>
-concept SerializableAggregate = std::is_aggregate_v<std::remove_cvref_t<T>> && requires(T&& value) {
-  []<typename U>(U& obj) constexpr {
-    auto&& [... fields] = obj;
-    ((void)fields, ...);
-  }(std::forward<T>(value));
-};
+concept SerializableAggregate = std::is_aggregate_v<std::remove_cvref_t<T>> &&
+                                not HasCodec<std::remove_cvref_t<T>> && requires(T&& value) {
+                                  []<typename U>(U& obj) constexpr {
+                                    auto&& [... fields] = obj;
+                                    ((void)fields, ...);
+                                  }(std::forward<T>(value));
+                                };
 
 /// True if packing T field by field yields the bytes it has in memory, so it can be copied as a
 /// block. False for bool, as only 0 and 1 are valid when unpacking.
@@ -63,7 +64,7 @@ constexpr bool IS_BLOCK<T> = decltype([](const T& value) {
 /// @brief Simple serialiser that just packs bytes into a stream buffer
 ///
 /// Supports scalars, enums, std::string, std::chrono durations and time points, and std::array,
-/// std::vector, std::variant and aggregates of supported types.
+/// std::vector, std::variant, aggregates of supported types, and classes with a Codec.
 ///
 /// If packing fails, the stream may contain part of the value.
 /// @tparam Stream Writable stream buffer
@@ -114,6 +115,11 @@ public:
   [[nodiscard]] constexpr auto pack(const std::variant<Types...>& value) -> bool {
     return this->pack(value.index()) &&
            std::visit([this](const auto& val) { return this->pack(val); }, value);
+  }
+
+  template <HasCodec T>
+  [[nodiscard]] constexpr auto pack(const T& value) -> bool {
+    return this->pack(Codec<T>::encode(value));
   }
 
   template <typename T>
@@ -226,6 +232,21 @@ public:
           return true;
         }... };
     return index < UNPACK_ALTERNATIVE.size() && UNPACK_ALTERNATIVE.at(index)(*this, value);
+  }
+
+  /// Fails if the codec finds the data invalid
+  template <HasCodec T>
+  [[nodiscard]] constexpr auto unpack(T& value) -> bool {
+    auto encoded = std::remove_cvref_t<decltype(Codec<T>::encode(value))>{};
+    if (not this->unpack(encoded)) {
+      return false;
+    }
+    const auto decoded = Codec<T>::decode(encoded);
+    if (not decoded) {
+      return false;
+    }
+    value = *decoded;
+    return true;
   }
 
   template <typename T>

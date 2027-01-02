@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -20,6 +21,38 @@
 namespace {
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
+
+/// A class with an invariant, which its codec checks
+class Even {
+public:
+  constexpr Even() = default;
+  static constexpr auto from(std::int32_t value) -> std::optional<Even> {
+    auto even = Even{};
+    even.value_ = value;
+    return (value % 2 == 0) ? std::optional{ even } : std::nullopt;
+  }
+  [[nodiscard]] constexpr auto value() const -> std::int32_t {
+    return value_;
+  }
+  auto operator==(const Even&) const -> bool = default;
+
+private:
+  std::int32_t value_{ 0 };
+};
+
+}  // namespace
+
+template <>
+struct grape::serdes::Codec<Even> {
+  static constexpr auto encode(const Even& even) -> std::int32_t {
+    return even.value();
+  }
+  static constexpr auto decode(std::int32_t value) -> std::optional<Even> {
+    return Even::from(value);
+  }
+};
+
+namespace {
 
 using grape::serdes::Deserialiser;
 using grape::serdes::InStream;
@@ -104,6 +137,17 @@ constexpr auto containersRoundTrip() -> bool {
          roundTrips(std::array<Point, 2>{ { { .x = 1, .y = 2 }, { .x = 3, .y = 4 } } }, 12);
 }
 
+constexpr auto codecsRoundTrip() -> bool {
+  struct Numbers {
+    Even even;
+    std::uint8_t other{};
+    auto operator==(const Numbers&) const -> bool = default;
+  };
+  const auto even = Even::from(6).value_or(Even{});
+  return roundTrips(even, 4) and roundTrips(std::vector<Even>{ even, {} }, 8 + 8) and
+         roundTrips(Numbers{ .even = even, .other = 1 }, 4 + 1);
+}
+
 constexpr auto compositesRoundTrip() -> bool {
   return roundTrips(
       Message{
@@ -155,7 +199,8 @@ constexpr auto rejectsCorruptData() -> bool {
   return rejects<bool>(std::uint8_t{ 2 }) and rejects<std::array<bool, 1>>(std::uint8_t{ 2 }) and
          rejects<std::string>(HUGE_SIZE) and rejects<std::string>(LARGE_SIZE) and
          rejects<std::vector<double>>(HUGE_SIZE) and rejects<std::vector<Point>>(LARGE_SIZE) and
-         rejects<std::variant<std::int32_t, bool>>(std::size_t{ 2 });
+         rejects<std::variant<std::int32_t, bool>>(std::size_t{ 2 }) and
+         rejects<Even>(std::int32_t{ 3 });
 }
 
 constexpr auto rejectsValueThatDoesNotFit() -> bool {
@@ -173,8 +218,8 @@ static_assert(Packable<std::string> and not Packable<const char*> and not Packab
 // both
 constexpr auto allPass() -> bool {
   return scalarsRoundTrip() and chronoRoundTrips() and containersRoundTrip() and
-         compositesRoundTrip() and matchesWireFormat() and rejectsCorruptData() and
-         rejectsValueThatDoesNotFit();
+         codecsRoundTrip() and compositesRoundTrip() and matchesWireFormat() and
+         rejectsCorruptData() and rejectsValueThatDoesNotFit();
 }
 static_assert(allPass());
 
