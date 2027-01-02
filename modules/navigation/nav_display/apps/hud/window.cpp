@@ -256,10 +256,10 @@ void Window::Impl::updateAtlas() {
                 (HALF * static_cast<float>(capital_height)),
     };
     for (auto k = 0; k < NUM_CHARACTERS; ++k) {
-      static constexpr auto WHITE = SDL_Color{ .r = 255, .g = 255, .b = 255, .a = 255 };
+      static constexpr auto GLYPH_COLOR = SDL_Color{ .r = 255, .g = 255, .b = 255, .a = 255 };
       const auto corner = sheets.at(i).corner(k);
       const auto character = static_cast<char>(FIRST_CHARACTER + k);
-      auto* const pixels = TTF_RenderText_Blended(font.get(), &character, 1UZ, WHITE);
+      auto* const pixels = TTF_RenderText_Blended(font.get(), &character, 1UZ, GLYPH_COLOR);
       check(pixels != nullptr, "TTF_RenderText_Blended");
       images.push_back({
           .pixels = SurfacePtr{ pixels, SDL_DestroySurface },

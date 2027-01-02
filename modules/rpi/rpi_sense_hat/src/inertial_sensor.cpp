@@ -28,6 +28,7 @@ InertialSensor::InertialSensor(const Config& config) : bus_(openBus(config.i2c_b
 }
 
 //-------------------------------------------------------------------------------------------------
+// NOLINTNEXTLINE(bugprone-exception-escape): write() throws only if out of memory
 InertialSensor::~InertialSensor() {
   using namespace lsm9ds1;
   std::ignore = bus_.write(ag::ADDR, ag::CTRL_REG1_G, ag::POWER_DOWN);

@@ -11,6 +11,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(CMAKE_POSITION_INDEPENDENT_CODE ON) 
 set(CMAKE_UNITY_BUILD ON)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)  # grape has no C++ modules, and scanned sources cannot join a unity build
 
 # Integrate the Grape Build System to setup the project
 set(CMAKE_FIND_PACKAGE_PREFER_CONFIG ON)
