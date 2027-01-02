@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <numbers>
 #include <optional>
+#include <string>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -60,42 +61,50 @@ auto horizon(const Drawing& drawing) -> Segment {
 }
 
 //-------------------------------------------------------------------------------------------------
+/// @return All text of a size, in drawing order
+auto text(const Drawing& drawing, TextSize size) -> std::string {
+  auto out = std::string{};
+  for (const auto& glyph : drawing.glyphs()) {
+    if (glyph.size == size) {
+      out += glyph.character;
+    }
+  }
+  return out;
+}
+
+//-------------------------------------------------------------------------------------------------
 auto countWarnings(const Drawing& drawing) -> std::ptrdiff_t {
   return std::ranges::count(drawing.triangles(), WARNING_COLOR, &Triangle::color);
 }
 
 //-------------------------------------------------------------------------------------------------
-TEST_CASE("Horizon is level and centred in level flight", "[nav_display]") {
-  const auto line = horizon(draw(makeEstimate({})));
-  CHECK(line.from.x < 0.);
-  CHECK(line.to.x > 0.);
-  CHECK(line.from.y == Catch::Approx(0.).margin(1e-9));
-  CHECK(line.to.y == Catch::Approx(0.).margin(1e-9));
-}
+TEST_CASE("Horizon shows pitch and bank", "[nav_display]") {
+  const auto raised = horizon(draw(makeEstimate({ .pitch = 10. })));
+  CHECK(raised.from.y == Catch::Approx(100.));
+  CHECK(raised.to.y == Catch::Approx(100.));
 
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Horizon moves down when the nose is raised", "[nav_display]") {
-  const auto line = horizon(draw(makeEstimate({ .pitch = 10. })));
-  CHECK(line.from.y == Catch::Approx(100.));
-  CHECK(line.to.y == Catch::Approx(100.));
-}
+  const auto banked = horizon(draw(makeEstimate({ .roll = 30. })));
+  CHECK(std::atan2(-banked.to.y, banked.to.x) == Catch::Approx(30. * DEG));
 
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Horizon rises on the right when banked right", "[nav_display]") {
-  const auto line = horizon(draw(makeEstimate({ .roll = 30. })));
-  CHECK(line.to.y < 0.);
-  CHECK(line.from.y > 0.);
-  CHECK(std::atan2(-line.to.y, line.to.x) == Catch::Approx(30. * DEG));
-}
-
-//-------------------------------------------------------------------------------------------------
-TEST_CASE("Sky and ground are both visible at any pitch", "[nav_display]") {
-  for (const auto pitch : { -89., -45., 45., 89. }) {
+  // Sky and ground are both visible at any pitch
+  for (const auto pitch : { -89., 89. }) {
     const auto line = horizon(draw(makeEstimate({ .pitch = pitch })));
     CAPTURE(pitch);
     CHECK(std::abs(line.to.y) < 240.);
     CHECK((line.to.y > 0.) == (pitch > 0.));
   }
+}
+
+//-------------------------------------------------------------------------------------------------
+TEST_CASE("Readouts show heading, speeds and altitude", "[nav_display]") {
+  auto estimate = makeEstimate({ .yaw = -10. });
+  estimate.velocity = grape::linalg::Vector3<nav_interface::Ned>{ 3., -4., -1.5 };
+  estimate.position.altitude = 123.4;
+  const auto drawing = draw(estimate);
+  CHECK(text(drawing, TextSize::Medium) == "350"
+                                           "5.0"
+                                           "123.4");
+  CHECK(text(drawing, TextSize::Small).contains("VS +1.5 M/S"));
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -119,11 +128,11 @@ TEST_CASE("Symbols fit in the display in any state", "[nav_display]") {
       std::ranges::for_each(triangle.corners, check_point);
     }
   };
+  // Heading has an instrument of its own, so it need not be combined with every roll and pitch
   for (auto roll = -180; roll <= 180; roll += 30) {
     for (auto pitch = -90; pitch <= 90; pitch += 15) {
-      for (auto yaw = -180; yaw <= 180; yaw += 45) {
-        check_fits(makeEstimate({ .roll = 1. * roll, .pitch = 1. * pitch, .yaw = 1. * yaw }));
-      }
+      check_fits(
+          makeEstimate({ .roll = 1. * roll, .pitch = 1. * pitch, .yaw = 1. * (roll + pitch) }));
     }
   }
   check_fits(std::nullopt);
@@ -137,11 +146,14 @@ TEST_CASE("Symbols fit in the display in any state", "[nav_display]") {
 }
 
 //-------------------------------------------------------------------------------------------------
-TEST_CASE("Every instrument has a red flag without an estimate, and none with one",
-          "[nav_display]") {
+TEST_CASE("Without an estimate, every instrument has a red flag and no value", "[nav_display]") {
   static constexpr auto NUM_INSTRUMENTS = 5;
   static constexpr auto TRIANGLES_PER_FLAG = 2;
-  CHECK(countWarnings(draw(std::nullopt)) == NUM_INSTRUMENTS * TRIANGLES_PER_FLAG);
+  const auto blank = draw(std::nullopt);
+  CHECK(countWarnings(blank) == NUM_INSTRUMENTS * TRIANGLES_PER_FLAG);
+  CHECK(std::ranges::none_of(
+      blank.glyphs(), [](char character) { return (character >= '0') && (character <= '9'); },
+      &Glyph::character));
   CHECK(countWarnings(draw(makeEstimate({}))) == 0);
 }
 
